@@ -81,6 +81,18 @@ jobs:
           echo "PYSETUP_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
           "$HOME/vr-venv/bin/python" -c "import faster_whisper, ctranslate2; print('faster-whisper', faster_whisper.__version__, '/ ctranslate2', ctranslate2.__version__)"
 
+      # 描画・組み立ては run.sh が SYS_PY=python3（システムPython）で実行する。
+      # prod/render.py の prep_photo() が Pillow (PIL) を使うため、venv とは
+      # 別にシステムPython側へ入れておく（無いと描画が数秒で異常終了する）。
+      # 束内の import 棚卸し結果: サードパーティは Pillow / numpy /
+      # faster-whisper のみ。numpy と faster-whisper は ASR 用 venv 側で
+      # 導入済み（asr_check.py 専用）。外部バイナリは ffmpeg/ffprobe のみ。
+      - name: Install render deps for system python (Pillow)
+        run: |
+          python3 -m pip install --break-system-packages -q "Pillow>=10" || \
+            sudo apt-get install -y -qq python3-pil
+          python3 -c "import PIL; from PIL import Image; print('Pillow', PIL.__version__, 'OK for system python')"
+
       - name: Download + decrypt bundle (timed)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
