@@ -1,0 +1,145 @@
+# 汎用動画描画CI（チャンネル非依存）
+# 入力: このrepoのReleaseに置かれた暗号化済み束 (.tar.gz.enc)
+# 出力: 暗号化済み成果物 (.tar.gz.enc) を Release "video-render-out" へ
+# 復号キーは Actions Secrets の BUNDLE_PASSPHRASE のみ。平文はrepoに置かない。
+# 起動は workflow_dispatch のみ。標準ランナー (ubuntu-latest) のみ使用し、
+# larger runners は使わない（公開repoでも課金対象になるため）。
+#
+# 束の契約（従来方式のまま）:
+#   束 = tar.gz。ルートに run.sh があり、full 工程
+#   （ASR照合→描画→音声組み立て→最終組み立て）を実行し、
+#   成果物を outpkg/ に置く（video-final.mp4 / asr_report.json 等）。
+#   ワークフローは faster-whisper 入り venv の python を VR_PYTHON で渡す。
+name: video-render
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_tag:
+        description: "入力束（暗号化済み）のReleaseタグ"
+        required: true
+        type: string
+      bundle_asset:
+        description: "入力束の資産名 (.tar.gz.enc)"
+        required: true
+        type: string
+
+# 同時実行は1つだけ（成果物Releaseの競合を防ぐ）
+concurrency:
+  group: video-render
+  cancel-in-progress: false
+
+permissions:
+  contents: write # 成果物Releaseへのupload
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Runner info
+        run: |
+          echo "nproc: $(nproc)"
+          grep -m1 "model name" /proc/cpuinfo || true
+          free -m | head -2
+          df -h . | tail -1
+
+      - name: Check secret is configured
+        env:
+          BUNDLE_PASSPHRASE: ${{ secrets.BUNDLE_PASSPHRASE }}
+        run: |
+          if [ -z "$BUNDLE_PASSPHRASE" ]; then
+            echo "::error::Actions Secret BUNDLE_PASSPHRASE is not set"
+            exit 1
+          fi
+          echo "secret present (value not shown)"
+
+      - name: Install ffmpeg + CJK fonts (timed)
+        run: |
+          t0=$SECONDS
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-cjk > /tmp/apt.log 2>&1
+          echo "APT_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
+          ffmpeg -version | head -1
+          fc-list | grep -ci "noto sans cjk" || true
+
+      # ASR (faster-whisper) の pip wheel と Whisper モデルのキャッシュ
+      - name: Cache pip + Whisper model
+        id: pycache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.cache/huggingface
+          key: video-render-py-${{ runner.os }}-fw1.2.1-v1
+          restore-keys: |
+            video-render-py-${{ runner.os }}-
+
+      - name: Setup Python ASR env (timed)
+        run: |
+          t0=$SECONDS
+          python3 -m venv "$HOME/vr-venv"
+          "$HOME/vr-venv/bin/pip" install -q --upgrade pip
+          "$HOME/vr-venv/bin/pip" install -q "faster-whisper==1.2.1" "numpy"
+          echo "VR_PYTHON=$HOME/vr-venv/bin/python" >> "$GITHUB_ENV"
+          echo "PYSETUP_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
+          "$HOME/vr-venv/bin/python" -c "import faster_whisper, ctranslate2; print('faster-whisper', faster_whisper.__version__, '/ ctranslate2', ctranslate2.__version__)"
+
+      - name: Download + decrypt bundle (timed)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUNDLE_PASSPHRASE: ${{ secrets.BUNDLE_PASSPHRASE }}
+        run: |
+          t0=$SECONDS
+          mkdir -p work && cd work
+          gh release download "${{ inputs.bundle_tag }}" \
+            --repo "${{ github.repository }}" \
+            --pattern "${{ inputs.bundle_asset }}" --dir .
+          enc="${{ inputs.bundle_asset }}"
+          plain="${enc%.enc}"
+          openssl enc -d -aes-256-cbc -pbkdf2 \
+            -pass env:BUNDLE_PASSPHRASE -in "$enc" -out "$plain"
+          rm -f "$enc"
+          tar -xzf "$plain"
+          rm -f "$plain"
+          test -f run.sh || { echo "::error::run.sh not found in bundle root"; exit 1; }
+          echo "DOWNLOAD_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
+          du -sh .
+
+      - name: Run render (timed)
+        working-directory: work
+        run: |
+          t0=$SECONDS
+          bash run.sh
+          echo "RENDER_STEP_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
+
+      - name: Collect + encrypt outputs
+        if: always()
+        env:
+          BUNDLE_PASSPHRASE: ${{ secrets.BUNDLE_PASSPHRASE }}
+        run: |
+          mkdir -p outpkg
+          cp -r work/outpkg/. outpkg/ 2>/dev/null || true
+          cat > outpkg/job_meta.json <<EOF
+          {"apt_sec": ${APT_SEC:-0}, "pysetup_sec": ${PYSETUP_SEC:-0}, "pycache_hit": "${{ steps.pycache.outputs.cache-hit }}", "download_sec": ${DOWNLOAD_SEC:-0}, "render_step_sec": ${RENDER_STEP_SEC:-0}, "run_id": "${{ github.run_id }}", "bundle_tag": "${{ inputs.bundle_tag }}", "bundle_asset": "${{ inputs.bundle_asset }}"}
+          EOF
+          tar -czf "video-render-out-${{ github.run_id }}.tar.gz" -C outpkg .
+          openssl enc -aes-256-cbc -salt -pbkdf2 \
+            -pass env:BUNDLE_PASSPHRASE \
+            -in "video-render-out-${{ github.run_id }}.tar.gz" \
+            -out "video-render-out-${{ github.run_id }}.tar.gz.enc"
+          rm -f "video-render-out-${{ github.run_id }}.tar.gz"
+          ls -lh "video-render-out-${{ github.run_id }}.tar.gz.enc"
+
+      - name: Upload encrypted outputs to Release
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="video-render-out"
+          gh release view "$tag" --repo "${{ github.repository }}" > /dev/null 2>&1 || \
+            gh release create "$tag" --repo "${{ github.repository }}" \
+              --title "video-render outputs" \
+              --notes "Encrypted render outputs (openssl aes-256-cbc, pbkdf2)."
+          gh release upload "$tag" --repo "${{ github.repository }}" \
+            "video-render-out-${{ github.run_id }}.tar.gz.enc" --clobber
