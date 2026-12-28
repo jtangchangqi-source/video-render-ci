@@ -24,11 +24,7 @@ on:
         required: true
         type: string
 
-# 同時実行は1つだけ（成果物Releaseの競合を防ぐ）
-concurrency:
-  group: video-render
-  cancel-in-progress: false
-
+# 並行実行可：成果物名に run_id を含み、出力Releaseは事前作成済みのため衝突しない
 permissions:
   contents: write # 成果物Releaseへのupload
 
