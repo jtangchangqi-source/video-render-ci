@@ -144,6 +144,23 @@ jobs:
           rm -f "$plain"
           test -f run.sh || { echo "::error::run.sh not found in bundle root"; exit 1; }
           echo "DOWNLOAD_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
+      - name: Fetch ASR cache store (best-effort)
+        working-directory: work
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE_PASSPHRASE: ${{ secrets.BUNDLE_PASSPHRASE }}
+        run: |
+          gh release download "video-render-cache" \
+            --repo "${{ github.repository }}" \
+            --pattern "asr-cache.json.enc" --dir . || echo "no cache store yet"
+          if [ -f asr-cache.json.enc ]; then
+            openssl enc -d -aes-256-cbc -pbkdf2 \
+              -pass env:BUNDLE_PASSPHRASE -in asr-cache.json.enc -out cache_store.json
+            python3 pipeline/shard_tools.py merge-cache \
+              --inputs cache_store.json prod/asr_cache.json \
+              --out prod/asr_cache.json
+            rm -f asr-cache.json.enc cache_store.json
+          fi
       - name: Run ASR shard (timed)
         working-directory: work
         run: |
@@ -401,6 +418,37 @@ jobs:
               --notes "Encrypted render outputs (openssl aes-256-cbc, pbkdf2)."
           gh release upload "$tag" --repo "${{ github.repository }}" \
             "video-render-out-${{ github.run_id }}.tar.gz.enc" --clobber
+      - name: Update ASR cache store
+        if: success()
+        working-directory: work
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE_PASSPHRASE: ${{ secrets.BUNDLE_PASSPHRASE }}
+        run: |
+          if [ -f outpkg/asr_cache.json ]; then
+            gh release download "video-render-cache" \
+              --repo "${{ github.repository }}" \
+              --pattern "asr-cache.json.enc" --dir . || echo "no cache store yet"
+            if [ -f asr-cache.json.enc ]; then
+              openssl enc -d -aes-256-cbc -pbkdf2 \
+                -pass env:BUNDLE_PASSPHRASE -in asr-cache.json.enc -out cache_store.json
+              python3 pipeline/shard_tools.py merge-cache \
+                --inputs cache_store.json outpkg/asr_cache.json \
+                --out merged_cache.json
+            else
+              cp outpkg/asr_cache.json merged_cache.json
+            fi
+            openssl enc -aes-256-cbc -salt -pbkdf2 \
+              -pass env:BUNDLE_PASSPHRASE -in merged_cache.json -out asr-cache.json.enc
+            old=$(gh api "repos/${{ github.repository }}/releases/tags/video-render-cache" \
+              --jq '.assets[] | select(.name=="asr-cache.json.enc") | .id' || true)
+            for id in $old; do
+              gh api -X DELETE "repos/${{ github.repository }}/releases/assets/${id}" || true
+            done
+            gh release upload "video-render-cache" --repo "${{ github.repository }}" \
+              asr-cache.json.enc
+            echo "cache store updated"
+          fi
       - name: Cleanup part assets for this run
         if: success()
         env:
