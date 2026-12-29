@@ -9,7 +9,7 @@
 #         結果 (video_id等) を outpkg/upload_result.json に残す
 # 起動は workflow_dispatch のみ（PR系トリガーは一切なし）。
 # アップロード用トークンは Actions Secrets の YT_TOKEN_KEIBA /
-# YT_TOKEN_SEKAISHI（チャンネル別OAuthトークンJSON全体）を、
+# YT_TOKEN_SEKAISHI / YT_TOKEN_SPORTS（チャンネル別OAuthトークンJSON全体）を、
 # アップロード工程でのみ env 経由で参照する。他工程には渡らない。
 # サードパーティ action はフルSHA固定。
 # 標準ランナー (ubuntu-latest) のみ使用（larger runners は課金対象のため）。
@@ -44,6 +44,7 @@ on:
           - none
           - KEIBA
           - SEKAISHI
+          - SPORTS
         default: none
       privacy:
         description: "アップロード時の公開設定"
