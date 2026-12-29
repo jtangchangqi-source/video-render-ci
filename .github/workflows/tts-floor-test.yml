@@ -1,0 +1,161 @@
+# B-3 OSS TTS floor benchmark (verification only - NOT wired into production)
+# Starts VOICEVOX Engine (official CPU Docker image) and/or AivisSpeech Engine
+# (Linux binary from its GitHub Release) on the standard public runner and
+# synthesises a real production script (tts-floor/units.json), measuring
+# startup time, per-unit synthesis time and real-time factor.
+# Results are uploaded as run artifacts. Manual dispatch only.
+name: tts-floor-test
+
+on:
+  workflow_dispatch:
+    inputs:
+      engine:
+        description: "which engine to benchmark"
+        required: true
+        default: "both"
+        type: choice
+        options:
+          - both
+          - voicevox
+          - aivis
+
+permissions:
+  contents: read
+
+jobs:
+  voicevox:
+    if: ${{ inputs.engine == 'both' || inputs.engine == 'voicevox' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Runner info
+        run: |
+          echo "nproc: $(nproc)"
+          grep -m1 "model name" /proc/cpuinfo || true
+          free -m | head -2
+
+      - uses: actions/checkout@v4
+
+      - name: Pull VOICEVOX Engine CPU image (timed)
+        run: |
+          t0=$SECONDS
+          docker pull voicevox/voicevox_engine:cpu-ubuntu20.04-latest
+          echo "PULL_SEC=$((SECONDS-t0))" | tee -a "$GITHUB_STEP_SUMMARY"
+          docker images voicevox/voicevox_engine --format "{{.Repository}}:{{.Tag}} {{.Size}}"
+
+      - name: Start engine and wait for readiness (timed)
+        run: |
+          t0=$(date +%s)
+          docker run -d --name vv -p 50021:50021 \
+            voicevox/voicevox_engine:cpu-ubuntu20.04-latest \
+            --host 0.0.0.0 --port 50021 --cpu_num_threads=4
+          ok=""
+          for i in $(seq 1 120); do
+            if curl -sf http://localhost:50021/version > /tmp/vv_version.txt 2>/dev/null; then ok=1; break; fi
+            sleep 2
+          done
+          t1=$(date +%s)
+          echo "STARTUP_SEC=$((t1-t0))" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ -z "$ok" ]; then echo "::error::engine did not become ready"; docker logs vv | tail -50; exit 1; fi
+          echo "version: $(cat /tmp/vv_version.txt)"
+
+      - name: Run synthesis benchmark
+        run: |
+          mkdir -p out-vv
+          echo "{\"pull_sec\": \"${PULL_SEC:-}\", \"startup_sec\": \"${STARTUP_SEC:-}\"}" > out-vv/timing.json
+          python3 tts-floor/synth_test.py \
+            --base http://localhost:50021 \
+            --units tts-floor/units.json \
+            --out out-vv \
+            --primary "四国めたん" \
+            --samples "春日部つむぎ,波音リツ,ずんだもん,WhiteCUL"
+
+      - name: Engine logs tail
+        if: always()
+        run: docker logs vv 2>&1 | tail -20 || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tts-floor-voicevox-${{ github.run_id }}
+          path: out-vv/
+          if-no-files-found: warn
+
+  aivis:
+    if: ${{ inputs.engine == 'both' || inputs.engine == 'aivis' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Runner info
+        run: |
+          echo "nproc: $(nproc)"
+          grep -m1 "model name" /proc/cpuinfo || true
+          free -m | head -2
+
+      - uses: actions/checkout@v4
+
+      - name: Download AivisSpeech Engine Linux binary (timed)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq p7zip-full > /tmp/apt.log 2>&1
+          t0=$SECONDS
+          mkdir -p aivis && cd aivis
+          gh release download 1.3.1 --repo Aivis-Project/AivisSpeech-Engine \
+            --pattern "AivisSpeech-Engine-Linux-x64-1.3.1.7z.001" --dir .
+          7z x -y "AivisSpeech-Engine-Linux-x64-1.3.1.7z.001" > /tmp/7z.log 2>&1 || { tail -5 /tmp/7z.log; exit 1; }
+          echo "DOWNLOAD_EXTRACT_SEC=$((SECONDS-t0))" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "--- aivmx models bundled? ---"
+          find . -name "*.aivmx" | head -20
+          echo "--- top level ---"
+          ls -la
+          find . -maxdepth 3 -name "run" -o -maxdepth 3 -name "*.AppImage" | head
+
+      - name: Start engine and probe speakers
+        run: |
+          cd aivis
+          RUNBIN="$(find . -maxdepth 3 -type f -name run | head -1)"
+          if [ -z "$RUNBIN" ]; then RUNBIN="$(find . -maxdepth 4 -type f -name run | head -1)"; fi
+          echo "run binary: $RUNBIN"
+          if [ -z "$RUNBIN" ]; then echo "::error::run binary not found"; find . -maxdepth 3 | head -50; exit 1; fi
+          chmod +x "$RUNBIN"
+          t0=$(date +%s)
+          nohup "$RUNBIN" --host 127.0.0.1 --port 10101 > /tmp/aivis.log 2>&1 &
+          ok=""
+          for i in $(seq 1 90); do
+            if curl -sf http://localhost:10101/speakers > /tmp/aivis_speakers.json 2>/dev/null; then ok=1; break; fi
+            sleep 2
+          done
+          t1=$(date +%s)
+          echo "STARTUP_SEC=$((t1-t0))" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ -z "$ok" ]; then echo "::error::aivis engine did not respond"; tail -60 /tmp/aivis.log; exit 1; fi
+          python3 -c "import json; d=json.load(open('/tmp/aivis_speakers.json')); print('speakers:', len(d)); [print(' ', s.get('name')) for s in d]"
+
+      - name: Run synthesis benchmark (if a model is loaded)
+        run: |
+          mkdir -p out-aivis
+          cp /tmp/aivis_speakers.json out-aivis/speakers_probe.json || true
+          n=$(python3 -c "import json; print(len(json.load(open('/tmp/aivis_speakers.json'))))")
+          if [ "$n" = "0" ]; then
+            echo '{"error": "no speakers: engine package bundles no AIVMX model; a model must be fetched from AivisHub"}' > out-aivis/results.json
+            echo "::warning::AivisSpeech engine started but no model bundled - benchmark skipped"
+          else
+            python3 tts-floor/synth_test.py \
+              --base http://localhost:10101 \
+              --units tts-floor/units.json \
+              --out out-aivis \
+              --primary "" --samples ""
+          fi
+
+      - name: Engine logs tail
+        if: always()
+        run: tail -30 /tmp/aivis.log || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tts-floor-aivis-${{ github.run_id }}
+          path: out-aivis/
+          if-no-files-found: warn
