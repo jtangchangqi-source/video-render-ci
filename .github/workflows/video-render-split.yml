@@ -1,0 +1,414 @@
+# 汎用動画描画CI・細分化版（シャード並列、2026-12-29 追加）
+# 従来の video-render.yml / video-render-upload.yml は無変更・本番継続。
+# これは「1本＝1箱・全工程直列」を「工程を割って複数箱で並列」に変える
+# 追加ワークフロー。束側は run.sh v2（asr/render/assemble モード対応）が
+# 必要で、未対応の束は従来ワークフローを使うこと。
+#
+# 構成:
+#   plan     : シャード index 配列の生成＋断片用 Release の事前作成
+#   asr      : matrix 並列。run.sh asr <i> <n>（ユニット連続ブロック）
+#   render   : matrix 並列。run.sh render <i> <n>（シーンLPT分割）
+#   assemble : 断片を集めて run.sh assemble（ASR統合＋音声＋最終組み立て）
+#
+# 断片の受け渡しは既存方式に合わせる：暗号化 tar を Release
+# "video-render-parts" に資産名 part-<run_id>-<kind>-<i>.tar.gz.enc で
+# 置き、assemble が run_id で拾って統合、成功後に断片資産を消す。
+# 最終成果物は従来と同一命名 video-render-out-<run_id>.tar.gz.enc を
+# Release "video-render-out" に置く（既存 fetch 手順がそのまま使える）。
+#
+# 復号キーは Actions Secrets の BUNDLE_PASSPHRASE のみ。平文は置かない。
+# 起動は workflow_dispatch のみ。標準ランナー (ubuntu-latest) のみ使用し、
+# larger runners は使わない（公開repoでも課金対象になるため）。
+name: video-render-split
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_tag:
+        description: "入力束（暗号化済み）のReleaseタグ"
+        required: true
+        type: string
+      bundle_asset:
+        description: "入力束の資産名 (.tar.gz.enc)"
+        required: true
+        type: string
+      asr_shards:
+        description: "ASR照合の分割数 (1-8)"
+        required: true
+        type: number
+        default: 4
+      render_shards:
+        description: "描画の分割数 (1-8)"
+        required: true
+        type: number
+        default: 4
+
+permissions:
+  contents: write # 成果物・断片Releaseへのupload/delete
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      asr_indices: ${{ steps.idx.outputs.asr_indices }}
+      render_indices: ${{ steps.idx.outputs.render_indices }}
+    steps:
+      - name: Compute shard indices
+        id: idx
+        run: |
+          python3 - <<'PYEOF'
+          import json, os
+          a = int("${{ inputs.asr_shards }}")
+          r = int("${{ inputs.render_shards }}")
+          assert 1 <= a <= 8, f"asr_shards out of range: {a}"
+          assert 1 <= r <= 8, f"render_shards out of range: {r}"
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"asr_indices={json.dumps(list(range(a)))}\n")
+              f.write(f"render_indices={json.dumps(list(range(r)))}\n")
+          print(f"asr shards: {a}, render shards: {r}")
+          PYEOF
+      - name: Ensure parts release exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="video-render-parts"
+          gh release view "$tag" --repo "${{ github.repository }}" > /dev/null 2>&1 || \
+            gh release create "$tag" --repo "${{ github.repository }}" \
+              --title "video-render split parts (transient)" \
+              --notes "Transient encrypted shard parts for video-render-split. Cleaned up by the assemble job."
+
+  asr:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        idx: ${{ fromJSON(needs.plan.outputs.asr_indices) }}
+    steps:
+      - name: Runner info
+        run: |
+          echo "nproc: $(nproc)"
+          grep -m1 "model name" /proc/cpuinfo || true
+          free -m | head -2
+      - name: Check secret is configured
+        env:
+          BUNDLE_PASSPHRASE: ${{ secrets.BUNDLE_PASSPHRASE }}
+        run: |
+          if [ -z "$BUNDLE_PASSPHRASE" ]; then
+            echo "::error::Actions Secret BUNDLE_PASSPHRASE is not set"
+            exit 1
+          fi
+          echo "secret present (value not shown)"
+      - name: Install ffmpeg + CJK fonts (timed)
+        run: |
+          t0=$SECONDS
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-cjk > /tmp/apt.log 2>&1
+          echo "APT_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
+      - name: Cache pip + Whisper model
+        id: pycache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.cache/huggingface
+          key: video-render-py-${{ runner.os }}-fw1.2.1-v1
+          restore-keys: |
+            video-render-py-${{ runner.os }}-
+      - name: Setup Python ASR env (timed)
+        run: |
+          t0=$SECONDS
+          python3 -m venv "$HOME/vr-venv"
+          "$HOME/vr-venv/bin/pip" install -q --upgrade pip
+          "$HOME/vr-venv/bin/pip" install -q "faster-whisper==1.2.1" "numpy"
+          echo "VR_PYTHON=$HOME/vr-venv/bin/python" >> "$GITHUB_ENV"
+          echo "PYSETUP_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
+      - name: Download + decrypt bundle (timed)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE_PASSPHRASE: ${{ secrets.BUNDLE_PASSPHRASE }}
+        run: |
+          t0=$SECONDS
+          mkdir -p work && cd work
+          gh release download "${{ inputs.bundle_tag }}" \
+            --repo "${{ github.repository }}" \
+            --pattern "${{ inputs.bundle_asset }}" --dir .
+          enc="${{ inputs.bundle_asset }}"
+          plain="${enc%.enc}"
+          openssl enc -d -aes-256-cbc -pbkdf2 \
+            -pass env:BUNDLE_PASSPHRASE -in "$enc" -out "$plain"
+          rm -f "$enc"
+          tar -xzf "$plain"
+          rm -f "$plain"
+          test -f run.sh || { echo "::error::run.sh not found in bundle root"; exit 1; }
+          echo "DOWNLOAD_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
+      - name: Run ASR shard (timed)
+        working-directory: work
+        run: |
+          t0=$SECONDS
+          bash run.sh asr "${{ matrix.idx }}" "${{ inputs.asr_shards }}"
+          echo "SHARD_STEP_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
+      - name: Collect + encrypt part outputs
+        if: always()
+        env:
+          BUNDLE_PASSPHRASE: ${{ secrets.BUNDLE_PASSPHRASE }}
+        run: |
+          mkdir -p partpkg
+          cp -r work/outpkg/. partpkg/ 2>/dev/null || true
+          name="part-${{ github.run_id }}-asr-${{ matrix.idx }}"
+          tar -czf "${name}.tar.gz" -C partpkg .
+          openssl enc -aes-256-cbc -salt -pbkdf2 \
+            -pass env:BUNDLE_PASSPHRASE \
+            -in "${name}.tar.gz" -out "${name}.tar.gz.enc"
+          rm -f "${name}.tar.gz"
+          ls -lh "${name}.tar.gz.enc"
+      - name: Upload part to Release
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "video-render-parts" --repo "${{ github.repository }}" \
+            "part-${{ github.run_id }}-asr-${{ matrix.idx }}.tar.gz.enc" --clobber
+
+  render:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        idx: ${{ fromJSON(needs.plan.outputs.render_indices) }}
+    steps:
+      - name: Runner info
+        run: |
+          echo "nproc: $(nproc)"
+          grep -m1 "model name" /proc/cpuinfo || true
+          free -m | head -2
+      - name: Check secret is configured
+        env:
+          BUNDLE_PASSPHRASE: ${{ secrets.BUNDLE_PASSPHRASE }}
+        run: |
+          if [ -z "$BUNDLE_PASSPHRASE" ]; then
+            echo "::error::Actions Secret BUNDLE_PASSPHRASE is not set"
+            exit 1
+          fi
+          echo "secret present (value not shown)"
+      - name: Install ffmpeg + CJK fonts (timed)
+        run: |
+          t0=$SECONDS
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-cjk > /tmp/apt.log 2>&1
+          echo "APT_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
+      - name: Cache pip + Whisper model
+        id: pycache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.cache/huggingface
+          key: video-render-py-${{ runner.os }}-fw1.2.1-v1
+          restore-keys: |
+            video-render-py-${{ runner.os }}-
+      - name: Setup Python ASR env (timed)
+        run: |
+          t0=$SECONDS
+          python3 -m venv "$HOME/vr-venv"
+          "$HOME/vr-venv/bin/pip" install -q --upgrade pip
+          "$HOME/vr-venv/bin/pip" install -q "faster-whisper==1.2.1" "numpy"
+          echo "VR_PYTHON=$HOME/vr-venv/bin/python" >> "$GITHUB_ENV"
+          echo "PYSETUP_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
+      - name: Install render deps for system python (Pillow)
+        run: |
+          python3 -m pip install --break-system-packages -q "Pillow>=10" || \
+            sudo apt-get install -y -qq python3-pil
+          python3 -c "import PIL; print('Pillow', PIL.__version__, 'OK')"
+      - name: Download + decrypt bundle (timed)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE_PASSPHRASE: ${{ secrets.BUNDLE_PASSPHRASE }}
+        run: |
+          t0=$SECONDS
+          mkdir -p work && cd work
+          gh release download "${{ inputs.bundle_tag }}" \
+            --repo "${{ github.repository }}" \
+            --pattern "${{ inputs.bundle_asset }}" --dir .
+          enc="${{ inputs.bundle_asset }}"
+          plain="${enc%.enc}"
+          openssl enc -d -aes-256-cbc -pbkdf2 \
+            -pass env:BUNDLE_PASSPHRASE -in "$enc" -out "$plain"
+          rm -f "$enc"
+          tar -xzf "$plain"
+          rm -f "$plain"
+          test -f run.sh || { echo "::error::run.sh not found in bundle root"; exit 1; }
+          echo "DOWNLOAD_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
+      - name: Run render shard (timed)
+        working-directory: work
+        run: |
+          t0=$SECONDS
+          bash run.sh render "${{ matrix.idx }}" "${{ inputs.render_shards }}"
+          echo "SHARD_STEP_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
+      - name: Collect + encrypt part outputs
+        if: always()
+        env:
+          BUNDLE_PASSPHRASE: ${{ secrets.BUNDLE_PASSPHRASE }}
+        run: |
+          mkdir -p partpkg
+          cp -r work/outpkg/. partpkg/ 2>/dev/null || true
+          name="part-${{ github.run_id }}-render-${{ matrix.idx }}"
+          tar -czf "${name}.tar.gz" -C partpkg .
+          openssl enc -aes-256-cbc -salt -pbkdf2 \
+            -pass env:BUNDLE_PASSPHRASE \
+            -in "${name}.tar.gz" -out "${name}.tar.gz.enc"
+          rm -f "${name}.tar.gz"
+          ls -lh "${name}.tar.gz.enc"
+      - name: Upload part to Release
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "video-render-parts" --repo "${{ github.repository }}" \
+            "part-${{ github.run_id }}-render-${{ matrix.idx }}.tar.gz.enc" --clobber
+
+  assemble:
+    needs: [asr, render]
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Runner info
+        run: |
+          echo "nproc: $(nproc)"
+          grep -m1 "model name" /proc/cpuinfo || true
+          free -m | head -2
+      - name: Check secret is configured
+        env:
+          BUNDLE_PASSPHRASE: ${{ secrets.BUNDLE_PASSPHRASE }}
+        run: |
+          if [ -z "$BUNDLE_PASSPHRASE" ]; then
+            echo "::error::Actions Secret BUNDLE_PASSPHRASE is not set"
+            exit 1
+          fi
+          echo "secret present (value not shown)"
+      - name: Install ffmpeg + CJK fonts (timed)
+        run: |
+          t0=$SECONDS
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-cjk > /tmp/apt.log 2>&1
+          echo "APT_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
+      - name: Cache pip + Whisper model
+        id: pycache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.cache/huggingface
+          key: video-render-py-${{ runner.os }}-fw1.2.1-v1
+          restore-keys: |
+            video-render-py-${{ runner.os }}-
+      - name: Setup Python ASR env (timed)
+        run: |
+          t0=$SECONDS
+          python3 -m venv "$HOME/vr-venv"
+          "$HOME/vr-venv/bin/pip" install -q --upgrade pip
+          "$HOME/vr-venv/bin/pip" install -q "faster-whisper==1.2.1" "numpy"
+          echo "VR_PYTHON=$HOME/vr-venv/bin/python" >> "$GITHUB_ENV"
+          echo "PYSETUP_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
+      - name: Install render deps for system python (Pillow)
+        run: |
+          python3 -m pip install --break-system-packages -q "Pillow>=10" || \
+            sudo apt-get install -y -qq python3-pil
+          python3 -c "import PIL; print('Pillow', PIL.__version__, 'OK')"
+      - name: Download + decrypt bundle (timed)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE_PASSPHRASE: ${{ secrets.BUNDLE_PASSPHRASE }}
+        run: |
+          t0=$SECONDS
+          mkdir -p work && cd work
+          gh release download "${{ inputs.bundle_tag }}" \
+            --repo "${{ github.repository }}" \
+            --pattern "${{ inputs.bundle_asset }}" --dir .
+          enc="${{ inputs.bundle_asset }}"
+          plain="${enc%.enc}"
+          openssl enc -d -aes-256-cbc -pbkdf2 \
+            -pass env:BUNDLE_PASSPHRASE -in "$enc" -out "$plain"
+          rm -f "$enc"
+          tar -xzf "$plain"
+          rm -f "$plain"
+          test -f run.sh || { echo "::error::run.sh not found in bundle root"; exit 1; }
+          echo "DOWNLOAD_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
+      - name: Download + stage parts (timed)
+        working-directory: work
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE_PASSPHRASE: ${{ secrets.BUNDLE_PASSPHRASE }}
+        run: |
+          t0=$SECONDS
+          mkdir -p parts_dl parts_in
+          gh release download "video-render-parts" \
+            --repo "${{ github.repository }}" \
+            --pattern "part-${{ github.run_id }}-*.tar.gz.enc" --dir parts_dl
+          n=$(ls parts_dl/*.tar.gz.enc | wc -l)
+          want=$(( ${{ inputs.asr_shards }} + ${{ inputs.render_shards }} ))
+          echo "parts downloaded: $n (expected $want)"
+          if [ "$n" -ne "$want" ]; then
+            echo "::error::part count mismatch: got $n, want $want"
+            exit 1
+          fi
+          for enc in parts_dl/*.tar.gz.enc; do
+            name="$(basename "$enc" .tar.gz.enc)"
+            openssl enc -d -aes-256-cbc -pbkdf2 \
+              -pass env:BUNDLE_PASSPHRASE -in "$enc" -out "parts_dl/${name}.tar.gz"
+            mkdir -p "parts_in/${name}"
+            tar -xzf "parts_dl/${name}.tar.gz" -C "parts_in/${name}"
+          done
+          python3 pipeline/shard_tools.py stage-parts \
+            --parts-in parts_in --dest parts
+          echo "PARTS_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
+      - name: Run assemble (timed)
+        working-directory: work
+        run: |
+          t0=$SECONDS
+          bash run.sh assemble
+          echo "RENDER_STEP_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
+      - name: Collect + encrypt outputs
+        if: always()
+        env:
+          BUNDLE_PASSPHRASE: ${{ secrets.BUNDLE_PASSPHRASE }}
+        run: |
+          mkdir -p outpkg
+          cp -r work/outpkg/. outpkg/ 2>/dev/null || true
+          cat > outpkg/job_meta.json <<EOF
+          {"apt_sec": ${APT_SEC:-0}, "pysetup_sec": ${PYSETUP_SEC:-0}, "pycache_hit": "${{ steps.pycache.outputs.cache-hit }}", "download_sec": ${DOWNLOAD_SEC:-0}, "parts_sec": ${PARTS_SEC:-0}, "render_step_sec": ${RENDER_STEP_SEC:-0}, "run_id": "${{ github.run_id }}", "bundle_tag": "${{ inputs.bundle_tag }}", "bundle_asset": "${{ inputs.bundle_asset }}", "workflow": "video-render-split", "asr_shards": ${{ inputs.asr_shards }}, "render_shards": ${{ inputs.render_shards }}}
+          EOF
+          tar -czf "video-render-out-${{ github.run_id }}.tar.gz" -C outpkg .
+          openssl enc -aes-256-cbc -salt -pbkdf2 \
+            -pass env:BUNDLE_PASSPHRASE \
+            -in "video-render-out-${{ github.run_id }}.tar.gz" \
+            -out "video-render-out-${{ github.run_id }}.tar.gz.enc"
+          rm -f "video-render-out-${{ github.run_id }}.tar.gz"
+          ls -lh "video-render-out-${{ github.run_id }}.tar.gz.enc"
+      - name: Upload encrypted outputs to Release
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="video-render-out"
+          gh release view "$tag" --repo "${{ github.repository }}" > /dev/null 2>&1 || \
+            gh release create "$tag" --repo "${{ github.repository }}" \
+              --title "video-render outputs" \
+              --notes "Encrypted render outputs (openssl aes-256-cbc, pbkdf2)."
+          gh release upload "$tag" --repo "${{ github.repository }}" \
+            "video-render-out-${{ github.run_id }}.tar.gz.enc" --clobber
+      - name: Cleanup part assets for this run
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ids=$(gh api "repos/${{ github.repository }}/releases/tags/video-render-parts" \
+            --jq '.assets[] | select(.name | contains("${{ github.run_id }}")) | .id' || true)
+          for id in $ids; do
+            gh api -X DELETE "repos/${{ github.repository }}/releases/assets/${id}" || true
+          done
+          echo "cleaned part assets: $(echo $ids | wc -w)"
