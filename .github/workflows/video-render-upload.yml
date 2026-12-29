@@ -1,0 +1,234 @@
+# 汎用動画描画CI + YouTube直通アップロード（A-1移行用・段階導入）
+# 従来の video-render.yml（本番）は無変更。これはその複製に
+# 「描画したランナーからそのまま YouTube へ resumable upload する」
+# 工程を足したもので、成果物をVMへ戻して再アップロードする直列経路を消す。
+#
+# 入力: このrepoのReleaseに置かれた暗号化済み束 (.tar.gz.enc)
+# 出力: 暗号化済み成果物 (.tar.gz.enc) を Release "video-render-out" へ
+#       + upload_channel 指定時は outpkg/video-final.mp4 を直接アップロードし
+#         結果 (video_id等) を outpkg/upload_result.json に残す
+# 起動は workflow_dispatch のみ（PR系トリガーは一切なし）。
+# アップロード用トークンは Actions Secrets の YT_TOKEN_KEIBA /
+# YT_TOKEN_SEKAISHI（チャンネル別OAuthトークンJSON全体）を、
+# アップロード工程でのみ env 経由で参照する。他工程には渡らない。
+# サードパーティ action はフルSHA固定。
+# 標準ランナー (ubuntu-latest) のみ使用（larger runners は課金対象のため）。
+#
+# 束の契約（従来方式 + アップロード用追加）:
+#   束 = tar.gz。ルートに run.sh があり、full 工程
+#   （ASR照合→描画→音声組み立て→最終組み立て）を実行し、
+#   成果物を outpkg/ に置く（video-final.mp4 / asr_report.json 等）。
+#   アップロードする場合、束は outpkg/ に次も置くこと:
+#     upload_meta.json  … upload_video.py の meta 形式
+#                         {title, description, tags[], categoryId,
+#                          madeForKids, synthetic}
+#     thumb.png         … 任意。あればサムネイルも設定する
+name: video-render-upload
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_tag:
+        description: "入力束（暗号化済み）のReleaseタグ"
+        required: true
+        type: string
+      bundle_asset:
+        description: "入力束の資産名 (.tar.gz.enc)"
+        required: true
+        type: string
+      upload_channel:
+        description: "YouTubeへ直接アップロードするチャンネル（none=アップロードしない）"
+        required: true
+        type: choice
+        options:
+          - none
+          - KEIBA
+          - SEKAISHI
+        default: none
+      privacy:
+        description: "アップロード時の公開設定"
+        required: true
+        type: choice
+        options:
+          - unlisted
+          - private
+          - public
+        default: unlisted
+
+permissions:
+  contents: write # 成果物Releaseへのupload
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Runner info
+        run: |
+          echo "nproc: $(nproc)"
+          grep -m1 "model name" /proc/cpuinfo || true
+          free -m | head -2
+          df -h . | tail -1
+
+      - name: Checkout CI scripts (upload_video.py)
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          path: ci-scripts
+          sparse-checkout: |
+            scripts
+          sparse-checkout-cone-mode: true
+
+      - name: Check secrets are configured
+        env:
+          BUNDLE_PASSPHRASE: ${{ secrets.BUNDLE_PASSPHRASE }}
+          YT_TOKEN_JSON: ${{ secrets[format('YT_TOKEN_{0}', inputs.upload_channel)] }}
+        run: |
+          if [ -z "$BUNDLE_PASSPHRASE" ]; then
+            echo "::error::Actions Secret BUNDLE_PASSPHRASE is not set"
+            exit 1
+          fi
+          echo "bundle secret present (value not shown)"
+          if [ "${{ inputs.upload_channel }}" != "none" ]; then
+            if [ -z "$YT_TOKEN_JSON" ]; then
+              echo "::error::YT_TOKEN_${{ inputs.upload_channel }} secret is not set"
+              exit 1
+            fi
+            echo "youtube token secret present for ${{ inputs.upload_channel }} (value not shown)"
+          fi
+
+      - name: Install ffmpeg + CJK fonts (timed)
+        run: |
+          t0=$SECONDS
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-cjk > /tmp/apt.log 2>&1
+          echo "APT_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
+          ffmpeg -version | head -1
+          fc-list | grep -ci "noto sans cjk" || true
+
+      # ASR (faster-whisper) の pip wheel と Whisper モデルのキャッシュ
+      - name: Cache pip + Whisper model
+        id: pycache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.cache/huggingface
+          key: video-render-py-${{ runner.os }}-fw1.2.1-v1
+          restore-keys: |
+            video-render-py-${{ runner.os }}-
+
+      - name: Setup Python ASR env (timed)
+        run: |
+          t0=$SECONDS
+          python3 -m venv "$HOME/vr-venv"
+          "$HOME/vr-venv/bin/pip" install -q --upgrade pip
+          "$HOME/vr-venv/bin/pip" install -q "faster-whisper==1.2.1" "numpy"
+          echo "VR_PYTHON=$HOME/vr-venv/bin/python" >> "$GITHUB_ENV"
+          echo "PYSETUP_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
+          "$HOME/vr-venv/bin/python" -c "import faster_whisper, ctranslate2; print('faster-whisper', faster_whisper.__version__, '/ ctranslate2', ctranslate2.__version__)"
+
+      # 描画・組み立ては run.sh が SYS_PY=python3（システムPython）で実行する。
+      # prod/render.py の prep_photo() が Pillow (PIL) を使うため、venv とは
+      # 別にシステムPython側へ入れておく（無いと描画が数秒で異常終了する）。
+      - name: Install render deps for system python (Pillow)
+        run: |
+          python3 -m pip install --break-system-packages -q "Pillow>=10" || \
+            sudo apt-get install -y -qq python3-pil
+          python3 -c "import PIL; from PIL import Image; print('Pillow', PIL.__version__, 'OK for system python')"
+
+      - name: Download + decrypt bundle (timed)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE_PASSPHRASE: ${{ secrets.BUNDLE_PASSPHRASE }}
+        run: |
+          t0=$SECONDS
+          mkdir -p work && cd work
+          gh release download "${{ inputs.bundle_tag }}" \
+            --repo "${{ github.repository }}" \
+            --pattern "${{ inputs.bundle_asset }}" --dir .
+          enc="${{ inputs.bundle_asset }}"
+          plain="${enc%.enc}"
+          openssl enc -d -aes-256-cbc -pbkdf2 \
+            -pass env:BUNDLE_PASSPHRASE -in "$enc" -out "$plain"
+          rm -f "$enc"
+          tar -xzf "$plain"
+          rm -f "$plain"
+          test -f run.sh || { echo "::error::run.sh not found in bundle root"; exit 1; }
+          echo "DOWNLOAD_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
+          du -sh .
+
+      - name: Run render (timed)
+        working-directory: work
+        run: |
+          t0=$SECONDS
+          bash run.sh
+          echo "RENDER_STEP_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
+
+      # A-1 の本体: 描画したこのランナーから YouTube へ直接アップロードする。
+      # トークンはこの工程の env にだけ入り、値はログに出ない。
+      - name: Upload to YouTube from runner
+        if: inputs.upload_channel != 'none'
+        env:
+          YT_TOKEN_JSON: ${{ secrets[format('YT_TOKEN_{0}', inputs.upload_channel)] }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "$YT_TOKEN_JSON" > "$RUNNER_TEMP/yt_token.json"
+          test -f work/outpkg/video-final.mp4 || { echo "::error::video-final.mp4 not found in outpkg"; exit 1; }
+          test -f work/outpkg/upload_meta.json || { echo "::error::upload_meta.json not found in outpkg"; exit 1; }
+          thumb_args=()
+          if [ -f work/outpkg/thumb.png ]; then
+            thumb_args=(--thumb work/outpkg/thumb.png)
+          fi
+          set +e
+          python3 ci-scripts/scripts/upload_video.py \
+            --token "$RUNNER_TEMP/yt_token.json" \
+            --video work/outpkg/video-final.mp4 \
+            --meta work/outpkg/upload_meta.json \
+            --privacy "${{ inputs.privacy }}" \
+            "${thumb_args[@]}" | tee "$RUNNER_TEMP/upload_log.txt"
+          rc=${PIPESTATUS[0]}
+          set -e
+          rm -f "$RUNNER_TEMP/yt_token.json"
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::upload_video.py failed rc=$rc"
+            exit "$rc"
+          fi
+          grep '^{' "$RUNNER_TEMP/upload_log.txt" | tail -1 > work/outpkg/upload_result.json
+          echo "upload result:"
+          cat work/outpkg/upload_result.json
+
+      - name: Remove token file (always)
+        if: always() && inputs.upload_channel != 'none'
+        run: rm -f "$RUNNER_TEMP/yt_token.json"
+
+      - name: Collect + encrypt outputs
+        if: always()
+        env:
+          BUNDLE_PASSPHRASE: ${{ secrets.BUNDLE_PASSPHRASE }}
+        run: |
+          mkdir -p outpkg
+          cp -r work/outpkg/. outpkg/ 2>/dev/null || true
+          cat > outpkg/job_meta.json <<EOF
+          {"apt_sec": ${APT_SEC:-0}, "pysetup_sec": ${PYSETUP_SEC:-0}, "pycache_hit": "${{ steps.pycache.outputs.cache-hit }}", "download_sec": ${DOWNLOAD_SEC:-0}, "render_step_sec": ${RENDER_STEP_SEC:-0}, "run_id": "${{ github.run_id }}", "bundle_tag": "${{ inputs.bundle_tag }}", "bundle_asset": "${{ inputs.bundle_asset }}", "upload_channel": "${{ inputs.upload_channel }}"}
+          EOF
+          tar -czf "video-render-out-${{ github.run_id }}.tar.gz" -C outpkg .
+          openssl enc -aes-256-cbc -salt -pbkdf2 \
+            -pass env:BUNDLE_PASSPHRASE \
+            -in "video-render-out-${{ github.run_id }}.tar.gz" \
+            -out "video-render-out-${{ github.run_id }}.tar.gz.enc"
+          rm -f "video-render-out-${{ github.run_id }}.tar.gz"
+          ls -lh "video-render-out-${{ github.run_id }}.tar.gz.enc"
+
+      - name: Upload encrypted outputs to Release
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="video-render-out"
+          gh release view "$tag" --repo "${{ github.repository }}" > /dev/null 2>&1 || \
+            gh release create "$tag" --repo "${{ github.repository }}" \
+              --title "video-render outputs" \
+              --notes "Encrypted render outputs (openssl aes-256-cbc, pbkdf2)."
+          gh release upload "$tag" --repo "${{ github.repository }}" \
+            "video-render-out-${{ github.run_id }}.tar.gz.enc" --clobber
