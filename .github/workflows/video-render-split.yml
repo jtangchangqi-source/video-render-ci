@@ -260,12 +260,57 @@ jobs:
           rm -f "$plain"
           test -f run.sh || { echo "::error::run.sh not found in bundle root"; exit 1; }
           echo "DOWNLOAD_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
+      - name: Plan render shard (cache keys)
+        working-directory: work
+        run: |
+          bash run.sh renderplan "${{ matrix.idx }}" "${{ inputs.render_shards }}"
+      - name: Fetch scene cache (best-effort)
+        working-directory: work
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE_PASSPHRASE: ${{ secrets.BUNDLE_PASSPHRASE }}
+        run: |
+          mkdir -p render_cache cache_dl
+          if [ -f outpkg/cache_keys.json ]; then
+            python3 -c "import json; [print(k['key']) for k in json.load(open('outpkg/cache_keys.json'))['keys']]" > /tmp/keys.txt
+            while read -r key; do
+              gh release download "video-render-cache" \
+                --repo "${{ github.repository }}" \
+                --pattern "scene-${key}.mp4.enc" --dir cache_dl || true
+              if [ -f "cache_dl/scene-${key}.mp4.enc" ]; then
+                openssl enc -d -aes-256-cbc -pbkdf2 \
+                  -pass env:BUNDLE_PASSPHRASE \
+                  -in "cache_dl/scene-${key}.mp4.enc" \
+                  -out "render_cache/scene-${key}.mp4"
+              fi
+            done < /tmp/keys.txt
+          fi
+          echo "scene cache fetched: $(ls render_cache | wc -l) clips"
       - name: Run render shard (timed)
         working-directory: work
+        env:
+          RENDER_CACHE_DIR: ${{ github.workspace }}/work/render_cache
+          RENDER_CACHE_OUT: ${{ github.workspace }}/work/render_cache_out
         run: |
           t0=$SECONDS
           bash run.sh render "${{ matrix.idx }}" "${{ inputs.render_shards }}"
           echo "SHARD_STEP_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
+      - name: Upload new scene cache entries
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE_PASSPHRASE: ${{ secrets.BUNDLE_PASSPHRASE }}
+        run: |
+          if [ -d work/render_cache_out ]; then
+            for f in work/render_cache_out/scene-*.mp4; do
+              [ -e "$f" ] || continue
+              openssl enc -aes-256-cbc -salt -pbkdf2 \
+                -pass env:BUNDLE_PASSPHRASE -in "$f" -out "$f.enc"
+              gh release upload "video-render-cache" \
+                --repo "${{ github.repository }}" "$f.enc" --clobber
+              echo "scene cache stored: $(basename "$f")"
+            done
+          fi
       - name: Collect + encrypt part outputs
         if: always()
         env:
