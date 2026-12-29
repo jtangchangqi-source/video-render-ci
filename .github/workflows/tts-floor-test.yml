@@ -43,12 +43,19 @@ jobs:
           echo "PULL_SEC=$((SECONDS-t0))" | tee -a "$GITHUB_STEP_SUMMARY"
           docker images voicevox/voicevox_engine --format "{{.Repository}}:{{.Tag}} {{.Size}}"
 
+      - name: Probe image layout
+        run: |
+          docker image inspect voicevox/voicevox_engine:cpu-ubuntu20.04-latest \
+            --format 'Entrypoint={{json .Config.Entrypoint}} Cmd={{json .Config.Cmd}}'
+          docker run --rm --entrypoint ls voicevox/voicevox_engine:cpu-ubuntu20.04-latest \
+            -la /opt/voicevox_engine/ | head -20
+
       - name: Start engine and wait for readiness (timed)
         run: |
           t0=$(date +%s)
           docker run -d --name vv -p 50021:50021 \
             voicevox/voicevox_engine:cpu-ubuntu20.04-latest \
-            --host 0.0.0.0 --port 50021 --cpu_num_threads=4
+            /opt/voicevox_engine/run --host 0.0.0.0 --port 50021 --cpu_num_threads=4
           ok=""
           for i in $(seq 1 120); do
             if curl -sf http://localhost:50021/version > /tmp/vv_version.txt 2>/dev/null; then ok=1; break; fi
