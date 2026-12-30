@@ -1,0 +1,20 @@
+{"ffmpeg": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers", "nproc": "4", "cpu": "model name\t: INTEL(R) XEON(R) PLATINUM 8573C"}
+=== scene 00 photo=jerusalem_dome.jpg seg=15.433s zoom_in=15.533s frames=465 ===
+  base1: 6.93s
+  base2: 6.78s
+  filter_only1: 2.72s
+  filter_only2: 2.75s
+  v2k4 run1: 12.54s
+  v2k4 run2: 11.50s
+  v2k2 run1: 10.98s
+  v2k2 run2: 10.62s
+=== scene 02 photo=constantinople_walls.jpg seg=25.842s zoom_in=25.942s frames=778 ===
+  base1: 9.64s
+  base2: 9.71s
+  filter_only1: 4.28s
+  filter_only2: 4.31s
+  v2k4 run1: 22.50s
+  v2k4 run2: 21.83s
+  v2k2 run1: 21.88s
+  v2k2 run2: 21.61s
+ALL DONE

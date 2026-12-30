@@ -1,0 +1,122 @@
+{
+ "ffmpeg": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+ "python": "3.14.4",
+ "nproc": "4",
+ "cpu": "model name\t: INTEL(R) XEON(R) PLATINUM 8573C",
+ "scenes": {
+  "00": {
+   "photo": "jerusalem_dome.jpg",
+   "seg_dur": 15.433,
+   "zoom_dur_in": 15.533,
+   "frames": 465,
+   "prep_photo_sec": 0.46,
+   "runs": {
+    "base1": {
+     "sec": 6.93,
+     "file": "s00_base1.mp4"
+    },
+    "base2": {
+     "sec": 6.78,
+     "file": "s00_base2.mp4"
+    },
+    "v2k4": {
+     "sec": [
+      12.54,
+      11.5
+     ],
+     "best": 11.5,
+     "speedup_vs_base_best": 0.59,
+     "vs_base": {
+      "identical": true,
+      "n_frames": 465,
+      "n_diff_frames": 0
+     }
+    },
+    "v2k2": {
+     "sec": [
+      10.98,
+      10.62
+     ],
+     "best": 10.62,
+     "speedup_vs_base_best": 0.638,
+     "vs_base": {
+      "identical": true,
+      "n_frames": 465,
+      "n_diff_frames": 0
+     }
+    }
+   },
+   "framemd5_base": {
+    "n_frames": 465
+   },
+   "base_repeat": {
+    "identical": true,
+    "n_frames": 465,
+    "n_diff_frames": 0
+   },
+   "filter_only_sec": [
+    2.72,
+    2.75
+   ],
+   "filter_only_best": 2.72,
+   "encode_est_sec": 4.06
+  },
+  "02": {
+   "photo": "constantinople_walls.jpg",
+   "seg_dur": 25.842,
+   "zoom_dur_in": 25.942,
+   "frames": 778,
+   "prep_photo_sec": 0.44,
+   "runs": {
+    "base1": {
+     "sec": 9.64,
+     "file": "s02_base1.mp4"
+    },
+    "base2": {
+     "sec": 9.71,
+     "file": "s02_base2.mp4"
+    },
+    "v2k4": {
+     "sec": [
+      22.5,
+      21.83
+     ],
+     "best": 21.83,
+     "speedup_vs_base_best": 0.442,
+     "vs_base": {
+      "identical": true,
+      "n_frames": 778,
+      "n_diff_frames": 0
+     }
+    },
+    "v2k2": {
+     "sec": [
+      21.88,
+      21.61
+     ],
+     "best": 21.61,
+     "speedup_vs_base_best": 0.446,
+     "vs_base": {
+      "identical": true,
+      "n_frames": 778,
+      "n_diff_frames": 0
+     }
+    }
+   },
+   "framemd5_base": {
+    "n_frames": 778
+   },
+   "base_repeat": {
+    "identical": true,
+    "n_frames": 778,
+    "n_diff_frames": 0
+   },
+   "filter_only_sec": [
+    4.28,
+    4.31
+   ],
+   "filter_only_best": 4.28,
+   "encode_est_sec": 5.36
+  }
+ }
+}
