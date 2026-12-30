@@ -1,0 +1,262 @@
+{
+ "ffmpeg": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+ "python": "3.14.4",
+ "nproc": "4",
+ "cpu": "model name\t: AMD EPYC 7763 64-Core Processor",
+ "scenes": {
+  "00": {
+   "dur": 15.433,
+   "tile_frames": 463,
+   "seg_types": [
+    "clip"
+   ],
+   "prep_sec": {
+    "prep_photo_0": 0.43,
+    "make_zoom_0": 6.82,
+    "make_overlay_0": 0.06
+   },
+   "runs": {
+    "base1": {
+     "sec": 20.19,
+     "file": "s00_base1.mp4"
+    },
+    "base2": {
+     "sec": 20.29,
+     "file": "s00_base2.mp4"
+    },
+    "v2a": {
+     "sec": 20.03,
+     "file": "s00_v2a.mp4",
+     "vs_base": {
+      "identical": true,
+      "n_frames": 463
+     }
+    },
+    "v2b": {
+     "sec": 15.59,
+     "file": "s00_v2b.mp4",
+     "vs_base": {
+      "identical": true,
+      "n_frames": 463
+     }
+    },
+    "v2ab": {
+     "sec": 15.86,
+     "file": "s00_v2ab.mp4",
+     "vs_base": {
+      "identical": true,
+      "n_frames": 463
+     }
+    },
+    "abl_no_ovl": {
+     "sec": 15.45,
+     "file": "s00_abl_no_ovl.mp4"
+    },
+    "abl_no_ass": {
+     "sec": 19.97,
+     "file": "s00_abl_no_ass.mp4"
+    },
+    "abl_bare": {
+     "sec": 15.2,
+     "file": "s00_abl_bare.mp4"
+    }
+   },
+   "framemd5_base": {
+    "n_frames": 463
+   },
+   "base_repeat_identical": {
+    "identical": true,
+    "n_frames": 463
+   }
+  },
+  "03": {
+   "dur": 19.262,
+   "tile_frames": 578,
+   "seg_types": [
+    "clip"
+   ],
+   "prep_sec": {
+    "make_overlay_0": 0.05
+   },
+   "runs": {
+    "base1": {
+     "sec": 11.05,
+     "file": "s03_base1.mp4"
+    },
+    "base2": {
+     "sec": 10.61,
+     "file": "s03_base2.mp4"
+    },
+    "v2a": {
+     "sec": 10.55,
+     "file": "s03_v2a.mp4",
+     "vs_base": {
+      "identical": true,
+      "n_frames": 578
+     }
+    },
+    "v2b": {
+     "sec": 5.04,
+     "file": "s03_v2b.mp4",
+     "vs_base": {
+      "identical": true,
+      "n_frames": 578
+     }
+    },
+    "v2ab": {
+     "sec": 4.98,
+     "file": "s03_v2ab.mp4",
+     "vs_base": {
+      "identical": true,
+      "n_frames": 578
+     }
+    },
+    "abl_bare": {
+     "sec": 4.55,
+     "file": "s03_abl_bare.mp4"
+    }
+   },
+   "framemd5_base": {
+    "n_frames": 578
+   },
+   "base_repeat_identical": {
+    "identical": true,
+    "n_frames": 578
+   }
+  },
+  "08": {
+   "dur": 20.724,
+   "tile_frames": 621,
+   "seg_types": [
+    "img"
+   ],
+   "prep_sec": {
+    "make_overlay_0": 0.05
+   },
+   "runs": {
+    "base1": {
+     "sec": 15.74,
+     "file": "s08_base1.mp4"
+    },
+    "base2": {
+     "sec": 15.26,
+     "file": "s08_base2.mp4"
+    },
+    "v2a": {
+     "sec": 15.66,
+     "file": "s08_v2a.mp4",
+     "vs_base": {
+      "identical": true,
+      "n_frames": 621
+     }
+    },
+    "v2b": {
+     "sec": 9.49,
+     "file": "s08_v2b.mp4",
+     "vs_base": {
+      "identical": true,
+      "n_frames": 621
+     }
+    },
+    "v2ab": {
+     "sec": 9.15,
+     "file": "s08_v2ab.mp4",
+     "vs_base": {
+      "identical": true,
+      "n_frames": 621
+     }
+    },
+    "v2c": {
+     "sec": 12.92,
+     "file": "s08_v2c.mp4",
+     "vs_base": {
+      "identical": true,
+      "n_frames": 621
+     }
+    },
+    "v2ac": {
+     "sec": 13.33,
+     "file": "s08_v2ac.mp4",
+     "vs_base": {
+      "identical": true,
+      "n_frames": 621
+     }
+    },
+    "abl_no_ovl": {
+     "sec": 9.06,
+     "file": "s08_abl_no_ovl.mp4"
+    },
+    "abl_no_ass": {
+     "sec": 14.83,
+     "file": "s08_abl_no_ass.mp4"
+    },
+    "abl_bare": {
+     "sec": 8.26,
+     "file": "s08_abl_bare.mp4"
+    }
+   },
+   "framemd5_base": {
+    "n_frames": 621
+   },
+   "base_repeat_identical": {
+    "identical": true,
+    "n_frames": 621
+   }
+  },
+  "15": {
+   "dur": 30.244,
+   "tile_frames": 907,
+   "seg_types": [
+    "freeze"
+   ],
+   "prep_sec": {
+    "make_overlay_0": 0.05
+   },
+   "runs": {
+    "base1": {
+     "sec": 16.91,
+     "file": "s15_base1.mp4"
+    },
+    "base2": {
+     "sec": 16.98,
+     "file": "s15_base2.mp4"
+    },
+    "v2a": {
+     "sec": 17.11,
+     "file": "s15_v2a.mp4",
+     "vs_base": {
+      "identical": true,
+      "n_frames": 907
+     }
+    },
+    "v2b": {
+     "sec": 8.09,
+     "file": "s15_v2b.mp4",
+     "vs_base": {
+      "identical": true,
+      "n_frames": 907
+     }
+    },
+    "v2ab": {
+     "sec": 8.09,
+     "file": "s15_v2ab.mp4",
+     "vs_base": {
+      "identical": true,
+      "n_frames": 907
+     }
+    },
+    "abl_bare": {
+     "sec": 7.39,
+     "file": "s15_abl_bare.mp4"
+    }
+   },
+   "framemd5_base": {
+    "n_frames": 907
+   },
+   "base_repeat_identical": {
+    "identical": true,
+    "n_frames": 907
+   }
+  }
+ }
+}

@@ -1,0 +1,36 @@
+{"ffmpeg": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers", "nproc": "4", "cpu": "model name\t: AMD EPYC 7763 64-Core Processor"}
+=== scene 00 dur=15.433s tile=463f segs=['clip'] prep={'prep_photo_0': 0.43, 'make_zoom_0': 6.82, 'make_overlay_0': 0.06} ===
+  base1: 20.2s
+  base2: 20.3s
+  v2a: 20.0s
+  v2b: 15.6s
+  v2ab: 15.9s
+  abl_no_ovl: 15.4s
+  abl_no_ass: 20.0s
+  abl_bare: 15.2s
+=== scene 03 dur=19.262s tile=578f segs=['clip'] prep={'make_overlay_0': 0.05} ===
+  base1: 11.1s
+  base2: 10.6s
+  v2a: 10.6s
+  v2b: 5.0s
+  v2ab: 5.0s
+  abl_bare: 4.6s
+=== scene 08 dur=20.724s tile=621f segs=['img'] prep={'make_overlay_0': 0.05} ===
+  base1: 15.7s
+  base2: 15.3s
+  v2a: 15.7s
+  v2b: 9.5s
+  v2ab: 9.2s
+  v2c: 12.9s
+  v2ac: 13.3s
+  abl_no_ovl: 9.1s
+  abl_no_ass: 14.8s
+  abl_bare: 8.3s
+=== scene 15 dur=30.244s tile=907f segs=['freeze'] prep={'make_overlay_0': 0.05} ===
+  base1: 16.9s
+  base2: 17.0s
+  v2a: 17.1s
+  v2b: 8.1s
+  v2ab: 8.1s
+  abl_bare: 7.4s
+ALL DONE
