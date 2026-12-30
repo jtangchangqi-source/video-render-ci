@@ -7,6 +7,9 @@ name: asr-ab-test
 
 on:
   workflow_dispatch:
+  push:
+    branches: [speedup-ab-test]
+    paths: [ab/trigger.txt]
 
 permissions:
   contents: read
