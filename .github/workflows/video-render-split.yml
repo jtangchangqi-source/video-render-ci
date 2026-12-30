@@ -218,24 +218,6 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg fonts-noto-cjk > /tmp/apt.log 2>&1
           echo "APT_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
-      - name: Cache pip + Whisper model
-        id: pycache
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cache/pip
-            ~/.cache/huggingface
-          key: video-render-py-${{ runner.os }}-fw1.2.1-v1
-          restore-keys: |
-            video-render-py-${{ runner.os }}-
-      - name: Setup Python ASR env (timed)
-        run: |
-          t0=$SECONDS
-          python3 -m venv "$HOME/vr-venv"
-          "$HOME/vr-venv/bin/pip" install -q --upgrade pip
-          "$HOME/vr-venv/bin/pip" install -q "faster-whisper==1.2.1" "numpy"
-          echo "VR_PYTHON=$HOME/vr-venv/bin/python" >> "$GITHUB_ENV"
-          echo "PYSETUP_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
       - name: Install render deps for system python (Pillow)
         run: |
           python3 -m pip install --break-system-packages -q "Pillow>=10" || \
@@ -358,24 +340,6 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg fonts-noto-cjk > /tmp/apt.log 2>&1
           echo "APT_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
-      - name: Cache pip + Whisper model
-        id: pycache
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cache/pip
-            ~/.cache/huggingface
-          key: video-render-py-${{ runner.os }}-fw1.2.1-v1
-          restore-keys: |
-            video-render-py-${{ runner.os }}-
-      - name: Setup Python ASR env (timed)
-        run: |
-          t0=$SECONDS
-          python3 -m venv "$HOME/vr-venv"
-          "$HOME/vr-venv/bin/pip" install -q --upgrade pip
-          "$HOME/vr-venv/bin/pip" install -q "faster-whisper==1.2.1" "numpy"
-          echo "VR_PYTHON=$HOME/vr-venv/bin/python" >> "$GITHUB_ENV"
-          echo "PYSETUP_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
       - name: Install render deps for system python (Pillow)
         run: |
           python3 -m pip install --break-system-packages -q "Pillow>=10" || \
@@ -442,7 +406,7 @@ jobs:
           mkdir -p outpkg
           cp -r work/outpkg/. outpkg/ 2>/dev/null || true
           cat > outpkg/job_meta.json <<EOF
-          {"apt_sec": ${APT_SEC:-0}, "pysetup_sec": ${PYSETUP_SEC:-0}, "pycache_hit": "${{ steps.pycache.outputs.cache-hit }}", "download_sec": ${DOWNLOAD_SEC:-0}, "parts_sec": ${PARTS_SEC:-0}, "render_step_sec": ${RENDER_STEP_SEC:-0}, "run_id": "${{ github.run_id }}", "bundle_tag": "${{ inputs.bundle_tag }}", "bundle_asset": "${{ inputs.bundle_asset }}", "workflow": "video-render-split", "asr_shards": ${{ inputs.asr_shards }}, "render_shards": ${{ inputs.render_shards }}}
+          {"apt_sec": ${APT_SEC:-0}, "pysetup_sec": ${PYSETUP_SEC:-0}, "pycache_hit": "pruned", "download_sec": ${DOWNLOAD_SEC:-0}, "parts_sec": ${PARTS_SEC:-0}, "render_step_sec": ${RENDER_STEP_SEC:-0}, "run_id": "${{ github.run_id }}", "bundle_tag": "${{ inputs.bundle_tag }}", "bundle_asset": "${{ inputs.bundle_asset }}", "workflow": "video-render-split", "asr_shards": ${{ inputs.asr_shards }}, "render_shards": ${{ inputs.render_shards }}}
           EOF
           tar -czf "video-render-out-${{ github.run_id }}.tar.gz" -C outpkg .
           openssl enc -aes-256-cbc -salt -pbkdf2 \
