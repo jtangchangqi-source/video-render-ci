@@ -1,0 +1,76 @@
+name: speedup-stage6-verify
+# Stage 6 test-only verification: full framemd5 + audio hash comparison of
+# two existing run outputs (single-job vs split). Dispatch manually.
+# Added additively for the speedup Stage 6 test; safe to delete.
+on:
+  workflow_dispatch:
+    inputs:
+      base_run:
+        description: "baseline run id"
+        required: true
+        default: "52654948392"
+      split_run:
+        description: "split run id"
+        required: true
+        default: "52687972489"
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUNDLE_PASSPHRASE: ${{ secrets.BUNDLE_PASSPHRASE }}
+    steps:
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
+          ffmpeg -version | head -1
+      - name: Download + decrypt both outputs
+        run: |
+          set -e
+          mkdir -p base split
+          gh release download "video-render-out" \
+            --repo "jtangchangqi-source/video-render-ci" \
+            --pattern "video-render-out-${{ inputs.base_run }}.tar.gz.enc" --dir dl_base
+          gh release download "video-render-out" \
+            --repo "jtangchangqi-source/video-render-ci" \
+            --pattern "video-render-out-${{ inputs.split_run }}.tar.gz.enc" --dir dl_split
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:BUNDLE_PASSPHRASE \
+            -in "dl_base/video-render-out-${{ inputs.base_run }}.tar.gz.enc" \
+            -out base.tar.gz
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:BUNDLE_PASSPHRASE \
+            -in "dl_split/video-render-out-${{ inputs.split_run }}.tar.gz.enc" \
+            -out split.tar.gz
+          tar -xzf base.tar.gz -C base video-final.mp4 || tar -xzf base.tar.gz -C base ./video-final.mp4
+          tar -xzf split.tar.gz -C split video-final.mp4 || tar -xzf split.tar.gz -C split ./video-final.mp4
+          ls -la base split
+      - name: Framemd5 + audio hash comparison
+        run: |
+          set -e
+          for side in base split; do
+            ffmpeg -v error -i "$side/video-final.mp4" -map 0:v:0 -f framemd5 "$side.framemd5"
+            echo "== $side audio sha256 (decoded) =="
+            ffmpeg -v error -i "$side/video-final.mp4" -map 0:a:0 -f hash -hash sha256 -
+            echo "== $side frame count =="
+            grep -cv "^#" "$side.framemd5"
+            md5sum "$side.framemd5"
+          done
+          echo "== framemd5 diff =="
+          if cmp -s base.framemd5 split.framemd5; then
+            echo "FRAMEMD5_IDENTICAL"
+          else
+            echo "FRAMEMD5_DIFFERS"
+            diff base.framemd5 split.framemd5 | grep -c "^<" || true
+            diff base.framemd5 split.framemd5 | head -40 || true
+          fi
+      - name: Upload framemd5 files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage6-framemd5
+          path: |
+            base.framemd5
+            split.framemd5
+          retention-days: 1
