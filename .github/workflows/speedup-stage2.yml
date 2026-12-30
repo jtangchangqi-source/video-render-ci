@@ -1,0 +1,56 @@
+# Stage 2 speedup A/B test (verification only - NOT wired into production).
+# Renders 4 real production scenes (history video-14) with the baseline
+# render_scene.py and switched variants, compares every decoded frame by
+# framemd5, and pushes results back to the speedup-stage2 branch.
+# Manual dispatch only.
+name: speedup-stage2
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  stage2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Runner info
+        run: |
+          echo "nproc: $(nproc)"
+          grep -m1 "model name" /proc/cpuinfo || true
+          free -m | head -2
+
+      - uses: actions/checkout@v4
+        with:
+          ref: speedup-stage2
+
+      - name: Install ffmpeg + CJK fonts (timed)
+        run: |
+          t0=$SECONDS
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-cjk > /tmp/apt.log 2>&1
+          echo "APT_SEC=$((SECONDS-t0))"
+          ffmpeg -version | head -1
+
+      - name: Install render deps for system python (Pillow)
+        run: |
+          python3 -m pip install --break-system-packages -q "Pillow>=10" || \
+            sudo apt-get install -y -qq python3-pil
+          python3 -c "import PIL; print('Pillow', PIL.__version__)"
+
+      - name: Run Stage2 A/B harness (timed)
+        run: |
+          t0=$SECONDS
+          bash stage2/run_stage2.sh
+          echo "HARNESS_SEC=$((SECONDS-t0))"
+
+      - name: Push results to speedup-stage2 branch
+        if: always()
+        run: |
+          git config user.name "stage2-ci"
+          git config user.email "stage2-ci@localhost"
+          git add stage2/results || true
+          git commit -m "stage2 results (run ${{ github.run_id }})" || echo "nothing to commit"
+          git push origin HEAD:speedup-stage2 || echo "push failed"
