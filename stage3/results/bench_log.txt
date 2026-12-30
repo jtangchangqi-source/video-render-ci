@@ -1,0 +1,12 @@
+{"ffmpeg": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers", "nproc": "4", "cpu": "model name\t: INTEL(R) XEON(R) PLATINUM 8573C"}
+=== A: stage2 scene03 dur=19.262s tile=578f ===
+  s03_base1: 7.5s
+  s03_base2: 7.4s
+  s03_edit1: 4.4s
+  s03_edit2: 4.3s
+=== B: fade-mixed scene tile=240f ===
+  fade_base: 5.1s
+  fade_edit: 3.7s
+  fade_base_nofadeflag: 4.5s
+  sanity: {'window_frames': '30-37', 'n_diff_in_window': 8, 'fade_exercised': True}
+ALL DONE

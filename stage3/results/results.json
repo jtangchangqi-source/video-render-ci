@@ -1,0 +1,68 @@
+{
+ "ffmpeg": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+ "python": "3.14.4",
+ "nproc": "4",
+ "cpu": "model name\t: INTEL(R) XEON(R) PLATINUM 8573C",
+ "tests": {
+  "A_stage2_scene03_fadeFalse": {
+   "tile_frames": 578,
+   "runs": {
+    "s03_base1": {
+     "sec": 7.45,
+     "file": "s03_base1.mp4"
+    },
+    "s03_base2": {
+     "sec": 7.38,
+     "file": "s03_base2.mp4"
+    },
+    "s03_edit1": {
+     "sec": 4.38,
+     "file": "s03_edit1.mp4"
+    },
+    "s03_edit2": {
+     "sec": 4.31,
+     "file": "s03_edit2.mp4"
+    }
+   },
+   "base_repeat_identical": {
+    "identical": true,
+    "n_frames": 578
+   },
+   "edit1_vs_base": {
+    "identical": true,
+    "n_frames": 578
+   },
+   "edit2_vs_base": {
+    "identical": true,
+    "n_frames": 578
+   },
+   "speedup_avg": 1.707
+  },
+  "B_fade_mixed": {
+   "tile_frames": 240,
+   "runs": {
+    "fade_base": {
+     "sec": 5.08,
+     "file": "fade_base.mp4"
+    },
+    "fade_edit": {
+     "sec": 3.71,
+     "file": "fade_edit.mp4"
+    },
+    "fade_base_nofadeflag": {
+     "sec": 4.54,
+     "file": "fade_base_nofadeflag.mp4"
+    }
+   },
+   "edit_vs_base": {
+    "identical": true,
+    "n_frames": 240
+   },
+   "sanity_fade_window_differs_from_nofade": {
+    "window_frames": "30-37",
+    "n_diff_in_window": 8,
+    "fade_exercised": true
+   }
+  }
+ }
+}
