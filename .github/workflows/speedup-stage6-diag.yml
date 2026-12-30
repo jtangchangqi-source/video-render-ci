@@ -1,0 +1,59 @@
+name: speedup-stage6-diag
+# Stage 6 test-only diagnostic: localize pixel differences between two
+# existing run outputs (frames 8000/9000/39000 + control frame 10000).
+# Dispatch manually. Added additively for the speedup Stage 6 test.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUNDLE_PASSPHRASE: ${{ secrets.BUNDLE_PASSPHRASE }}
+    steps:
+      - name: Install ffmpeg + python imaging
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg python3-pil python3-numpy > /dev/null
+          ffmpeg -version | head -1
+      - name: Download + decrypt both outputs
+        run: |
+          set -e
+          mkdir -p base split
+          gh release download "video-render-out" \
+            --repo "jtangchangqi-source/video-render-ci" \
+            --pattern "video-render-out-52654948392.tar.gz.enc" --dir dl_base
+          gh release download "video-render-out" \
+            --repo "jtangchangqi-source/video-render-ci" \
+            --pattern "video-render-out-52687972489.tar.gz.enc" --dir dl_split
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:BUNDLE_PASSPHRASE \
+            -in "dl_base/video-render-out-52654948392.tar.gz.enc" -out base.tar.gz
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:BUNDLE_PASSPHRASE \
+            -in "dl_split/video-render-out-52687972489.tar.gz.enc" -out split.tar.gz
+          tar -xzf base.tar.gz -C base video-final.mp4 || tar -xzf base.tar.gz -C base ./video-final.mp4
+          tar -xzf split.tar.gz -C split video-final.mp4 || tar -xzf split.tar.gz -C split ./video-final.mp4
+      - name: Extract frames and diff
+        run: |
+          set -e
+          for n in 8000 9000 10000 39000; do
+            for side in base split; do
+              ffmpeg -v error -i "$side/video-final.mp4" -vf "select='eq(n\,$n)'" -vframes 1 -y "f${n}_${side}.png"
+            done
+          done
+          python3 - <<'PYEOF'
+          from PIL import Image
+          import numpy as np
+          for n in (8000, 9000, 10000, 39000):
+              a = np.asarray(Image.open(f"f{n}_base.png").convert("RGB"), dtype=np.int16)
+              b = np.asarray(Image.open(f"f{n}_split.png").convert("RGB"), dtype=np.int16)
+              d = np.abs(a - b).max(axis=2)
+              ys, xs = np.where(d > 0)
+              print(f"frame {n}: diff_pixels={len(ys)}/{d.size} max={int(d.max())} mean={float(d.mean()):.4f}")
+              if len(ys):
+                  print(f"  bbox x {int(xs.min())}-{int(xs.max())} y {int(ys.min())}-{int(ys.max())}")
+                  for name, sl in (("top_0_200", slice(0,200)), ("mid_200_880", slice(200,880)), ("bottom_880_1080", slice(880,1080))):
+                      sub = d[sl]
+                      print(f"  {name}: pixels={int((sub>0).sum())} max={int(sub.max())}")
+          PYEOF
