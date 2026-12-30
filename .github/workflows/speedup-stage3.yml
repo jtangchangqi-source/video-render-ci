@@ -8,6 +8,9 @@ name: speedup-stage3
 
 on:
   workflow_dispatch:
+  push:
+    branches: [speedup-stage3]
+    paths: ["stage3/trigger.txt"]
 
 permissions:
   contents: write
