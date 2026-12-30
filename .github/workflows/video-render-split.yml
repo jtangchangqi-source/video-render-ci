@@ -277,22 +277,6 @@ jobs:
           t0=$SECONDS
           bash run.sh render "${{ matrix.idx }}" "${{ inputs.render_shards }}"
           echo "SHARD_STEP_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
-      - name: Upload new scene cache entries
-        if: success()
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BUNDLE_PASSPHRASE: ${{ secrets.BUNDLE_PASSPHRASE }}
-        run: |
-          if [ -d work/render_cache_out ]; then
-            for f in work/render_cache_out/scene-*.mp4; do
-              [ -e "$f" ] || continue
-              openssl enc -aes-256-cbc -salt -pbkdf2 \
-                -pass env:BUNDLE_PASSPHRASE -in "$f" -out "$f.enc"
-              gh release upload "video-render-cache" \
-                --repo "${{ github.repository }}" "$f.enc" --clobber
-              echo "scene cache stored: $(basename "$f")"
-            done
-          fi
       - name: Collect + encrypt part outputs
         if: always()
         env:
@@ -300,6 +284,11 @@ jobs:
         run: |
           mkdir -p partpkg
           cp -r work/outpkg/. partpkg/ 2>/dev/null || true
+          if [ -d work/render_cache_out ]; then
+            mkdir -p partpkg/cache_out
+            cp work/render_cache_out/scene-*.mp4 partpkg/cache_out/ 2>/dev/null || true
+            echo "cache_out bundled: $(ls partpkg/cache_out | wc -l) clips"
+          fi
           name="part-${{ github.run_id }}-render-${{ matrix.idx }}"
           tar -czf "${name}.tar.gz" -C partpkg .
           openssl enc -aes-256-cbc -salt -pbkdf2 \
@@ -315,99 +304,8 @@ jobs:
           gh release upload "video-render-parts" --repo "${{ github.repository }}" \
             "part-${{ github.run_id }}-render-${{ matrix.idx }}.tar.gz.enc" --clobber
 
-
-  audio:
-    needs: plan
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - name: Runner info
-        run: |
-          echo "nproc: $(nproc)"
-          grep -m1 "model name" /proc/cpuinfo || true
-      - name: Check secret is configured
-        env:
-          BUNDLE_PASSPHRASE: ${{ secrets.BUNDLE_PASSPHRASE }}
-        run: |
-          if [ -z "$BUNDLE_PASSPHRASE" ]; then
-            echo "::error::Actions Secret BUNDLE_PASSPHRASE is not set"
-            exit 1
-          fi
-          echo "secret present (value not shown)"
-      - name: Install ffmpeg + CJK fonts (timed)
-        run: |
-          t0=$SECONDS
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg fonts-noto-cjk > /tmp/apt.log 2>&1
-          echo "APT_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
-      - name: Install render deps for system python (Pillow)
-        run: |
-          python3 -m pip install --break-system-packages -q "Pillow>=10" || \
-            sudo apt-get install -y -qq python3-pil
-          python3 -c "import PIL; print('Pillow', PIL.__version__, 'OK')"
-      - name: Download + decrypt bundle (timed)
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BUNDLE_PASSPHRASE: ${{ secrets.BUNDLE_PASSPHRASE }}
-        run: |
-          t0=$SECONDS
-          mkdir -p work && cd work
-          gh release download "${{ inputs.bundle_tag }}" \
-            --repo "${{ github.repository }}" \
-            --pattern "${{ inputs.bundle_asset }}" --dir .
-          enc="${{ inputs.bundle_asset }}"
-          plain="${enc%.enc}"
-          openssl enc -d -aes-256-cbc -pbkdf2 \
-            -pass env:BUNDLE_PASSPHRASE -in "$enc" -out "$plain"
-          rm -f "$enc"
-          tar -xzf "$plain"
-          rm -f "$plain"
-          test -f run.sh || { echo "::error::run.sh not found in bundle root"; exit 1; }
-          echo "DOWNLOAD_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
-      - name: Generate timeline (render_shard plan-only)
-        working-directory: work
-        run: |
-          python3 pipeline/render_shard.py --prod prod --index 0 --count 1 \
-            --plan-only --keys-out /tmp/audio_keys.json
-          test -f prod/timeline.json
-      - name: Run assemble_audio only (timed)
-        working-directory: work
-        run: |
-          t0=$SECONDS
-          (cd prod && python3 assemble_audio.py)
-          echo "AUDIO_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
-          test -f prod/final_mix.m4a
-      - name: Collect + encrypt part outputs
-        if: always()
-        env:
-          BUNDLE_PASSPHRASE: ${{ secrets.BUNDLE_PASSPHRASE }}
-        run: |
-          mkdir -p partpkg
-          cp work/prod/final_mix.m4a partpkg/ 2>/dev/null || true
-          python3 - <<PYEOF
-          import json
-          json.dump({"kind": "audio", "index": 0, "count": 1},
-                    open("partpkg/part_meta.json", "w"))
-          json.dump({"audio_sec": ${AUDIO_SEC:-0}, "apt_sec": ${APT_SEC:-0}},
-                    open("partpkg/stage_times.json", "w"))
-          PYEOF
-          name="part-${{ github.run_id }}-audio-0"
-          tar -czf "${name}.tar.gz" -C partpkg .
-          openssl enc -aes-256-cbc -salt -pbkdf2 \
-            -pass env:BUNDLE_PASSPHRASE \
-            -in "${name}.tar.gz" -out "${name}.tar.gz.enc"
-          rm -f "${name}.tar.gz"
-          ls -lh "${name}.tar.gz.enc"
-      - name: Upload part to Release
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release upload "video-render-parts" --repo "${{ github.repository }}" \
-            "part-${{ github.run_id }}-audio-0.tar.gz.enc" --clobber
-
   assemble:
-    needs: [asr, render, audio]
+    needs: [asr, render]
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
@@ -467,7 +365,7 @@ jobs:
             --repo "${{ github.repository }}" \
             --pattern "part-${{ github.run_id }}-*.tar.gz.enc" --dir parts_dl
           n=$(ls parts_dl/*.tar.gz.enc | wc -l)
-          want=$(( ${{ inputs.asr_shards }} + ${{ inputs.render_shards }} + 1 ))
+          want=$(( ${{ inputs.asr_shards }} + ${{ inputs.render_shards }} ))
           echo "parts downloaded: $n (expected $want)"
           if [ "$n" -ne "$want" ]; then
             echo "::error::part count mismatch: got $n, want $want"
@@ -483,14 +381,6 @@ jobs:
           python3 pipeline/shard_tools.py stage-parts \
             --parts-in parts_in --dest parts
           echo "PARTS_SEC=$((SECONDS-t0))" >> "$GITHUB_ENV"
-      - name: Stage precomputed final_mix + skip audio stage (E-A)
-        working-directory: work
-        run: |
-          src=$(ls parts_in/part-${{ github.run_id }}-audio-0/final_mix.m4a)
-          cp "$src" prod/final_mix.m4a
-          ls -lh prod/final_mix.m4a
-          sed -i 's|(cd "$PROD" && "$SYS_PY" assemble_audio.py)|echo "audio precomputed by audio job (E-A)"|' run.sh
-          grep -c "audio precomputed" run.sh
       - name: Run assemble (timed)
         working-directory: work
         run: |
@@ -568,3 +458,37 @@ jobs:
             gh api -X DELETE "repos/${{ github.repository }}/releases/assets/${id}" || true
           done
           echo "cleaned part assets: $(echo $ids | wc -w)"
+
+  cachestore:
+    needs: render
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Download render parts + store scene cache (E-B)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE_PASSPHRASE: ${{ secrets.BUNDLE_PASSPHRASE }}
+        run: |
+          mkdir -p parts_dl extracted
+          gh release download "video-render-parts" \
+            --repo "${{ github.repository }}" \
+            --pattern "part-${{ github.run_id }}-render-*.tar.gz.enc" --dir parts_dl
+          stored=0
+          for enc in parts_dl/*.tar.gz.enc; do
+            name="$(basename "$enc" .tar.gz.enc)"
+            openssl enc -d -aes-256-cbc -pbkdf2 \
+              -pass env:BUNDLE_PASSPHRASE -in "$enc" -out "parts_dl/${name}.tar.gz"
+            mkdir -p "extracted/${name}"
+            tar -xzf "parts_dl/${name}.tar.gz" -C "extracted/${name}"
+            if [ -d "extracted/${name}/cache_out" ]; then
+              for f in "extracted/${name}/cache_out"/scene-*.mp4; do
+                [ -e "$f" ] || continue
+                openssl enc -aes-256-cbc -salt -pbkdf2 \
+                  -pass env:BUNDLE_PASSPHRASE -in "$f" -out "$f.enc"
+                gh release upload "video-render-cache" \
+                  --repo "${{ github.repository }}" "$f.enc" --clobber
+                stored=$((stored+1))
+              done
+            fi
+          done
+          echo "cachestore: stored $stored new scene cache entries"
