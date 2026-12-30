@@ -1,0 +1,67 @@
+# ASR A/B test (speedup-ab-test branch only; NOT a production workflow).
+# Compares the current production ASR config (faster-whisper small /
+# cpu / int8 / beam 1 / ja / no VAD, from pipeline/asr_check.py) against
+# the same config with compute_type=float32, on real production narration
+# units staged in the "ab-test-assets" Release. Manual dispatch only.
+name: asr-ab-test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout test branch
+        uses: actions/checkout@v4
+
+      - name: Runner info
+        run: |
+          echo "nproc: $(nproc)"
+          grep -m1 "model name" /proc/cpuinfo || true
+          free -m | head -2
+
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg > /tmp/apt.log 2>&1
+          ffmpeg -version | head -1
+
+      - name: Setup Python ASR env (same versions as production)
+        run: |
+          python3 -m venv "$HOME/vr-venv"
+          "$HOME/vr-venv/bin/pip" install -q --upgrade pip
+          "$HOME/vr-venv/bin/pip" install -q "faster-whisper==1.2.1" "numpy"
+          echo "VR_PYTHON=$HOME/vr-venv/bin/python" >> "$GITHUB_ENV"
+
+      - name: Download test audio (production narration units)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "ab-test-assets" \
+            --repo "${{ github.repository }}" \
+            --pattern "ab-audio.tar.gz" --dir .
+          tar -xzf ab-audio.tar.gz
+          ls testdata/audio | head
+          ls testdata/audio | wc -l
+
+      - name: Run A/B test
+        run: |
+          "$VR_PYTHON" ab/asr_ab.py \
+            --audio-dir testdata/audio \
+            --units testdata/units.json \
+            --out ab_out 2>&1 | tee ab_log.txt
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: asr-ab-results-${{ github.run_id }}
+          path: |
+            ab_out/
+            ab_log.txt
+          retention-days: 7
