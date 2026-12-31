@@ -110,7 +110,8 @@ jobs:
             --interval "${{ inputs.interval }}" \
             --data-dir work/data --state work/state.json \
             --log-dir work/logs \
-            --out-suffix "_${{ inputs.chunk_label }}" &
+            --out-suffix "_${{ inputs.chunk_label }}" \
+            > work/script.log 2>&1 &
           BGPID=$!
           while kill -0 "$BGPID" 2>/dev/null; do
             sleep 900
@@ -118,6 +119,7 @@ jobs:
           done
           wait "$BGPID"
           echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+          tail -30 work/script.log || true
 
       - name: Upload final outputs to out Release
         if: always()
@@ -137,6 +139,13 @@ jobs:
             [ -f "$f" ] && gh release upload "$OUT_TAG" \
               --repo "${{ github.repository }}" --clobber "$f"
           done
+          # 診断用: スクリプトの標準出力とイベントログも回収する
+          tar -czf "work/logs_${{ inputs.chunk_label }}.tar.gz" \
+            -C work logs script.log 2>/dev/null || true
+          if [ -f "work/logs_${{ inputs.chunk_label }}.tar.gz" ]; then
+            gh release upload "$OUT_TAG" --repo "${{ github.repository }}" \
+              --clobber "work/logs_${{ inputs.chunk_label }}.tar.gz" || true
+          fi
           ls -la work/data || true
 
       - name: Summary
