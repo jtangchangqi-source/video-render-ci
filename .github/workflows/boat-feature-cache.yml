@@ -1,0 +1,57 @@
+name: boat-feature-cache
+
+# Boat Qchan feature-cache backing store on actions/cache (Round2 speedup).
+# - Key material: boat-cache/inputs.lock (fingerprints of inputs + artifact
+#   checksums, generated locally by model_proto/cache/make_inputs_lock.py).
+# - On cache miss, the encrypted bundle is fetched from the Release
+#   "boat-feature-cache-v1", decrypted with the BUNDLE_PASSPHRASE secret,
+#   and every artifact is verified against boat-cache/checksums.txt
+#   (sha256) before actions/cache saves it at the end of the job.
+# - On cache hit, the same checksum verification runs, so a corrupted
+#   cache can never silently feed different numbers into training.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cache:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore feature cache
+        id: restore
+        uses: actions/cache/restore@v4
+        with:
+          path: boat-cache/store
+          key: boat-feat-${{ hashFiles('boat-cache/inputs.lock') }}
+
+      - name: Fetch bundle on miss
+        if: steps.restore.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE_PASSPHRASE: ${{ secrets.BUNDLE_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          mkdir -p boat-cache/store /tmp/bundle
+          gh release download boat-feature-cache-v1 \
+            --pattern 'boat-cache-store.tar.gz.enc' --dir /tmp/bundle
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:BUNDLE_PASSPHRASE \
+            -in /tmp/bundle/boat-cache-store.tar.gz.enc \
+            | tar -xzf - -C boat-cache/store
+          ls -la boat-cache/store
+
+      - name: Verify checksums
+        run: |
+          set -euo pipefail
+          cd boat-cache && sha256sum -c checksums.txt
+
+      - name: Save feature cache
+        if: steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: boat-cache/store
+          key: boat-feat-${{ hashFiles('boat-cache/inputs.lock') }}
