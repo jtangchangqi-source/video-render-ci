@@ -1,0 +1,150 @@
+# ボートレース公式 日次LZH 一括取得CI (2005〜2019 残件の完走用)
+# 入力: Release "boat-bulk-in" の boat_bulk_keys.csv
+#       (key,era,date,kind,filename,url,status の全対象リスト。公開データ)
+# 出力: Release "boat-bulk-out" へ チャンク別に
+#       bulk_<chunk>.tar.gz (raw/<era>/*.lzh) と state_<chunk>.json を upload
+# チャンク: 半月単位 (YYYY-MM-H1/H2)。マトリクス同時実行は最大20。
+# チャンク内は逐次・間隔1秒以上。403/429 を受けたチャンクはそのチャンク
+# だけ停止して状態を残す (ジョブ自体は失敗にせず、後で再実行する)。
+# ヘッダ偽装・ブロック突破は行わない。投票機能には触れない。
+name: boat-bulk-download
+
+on:
+  workflow_dispatch:
+    inputs:
+      start_ym:
+        description: "開始月 (YYYY-MM)"
+        required: true
+        type: string
+      end_ym:
+        description: "終了月 (YYYY-MM)"
+        required: true
+        type: string
+      interval:
+        description: "リクエスト間隔秒 (1.0未満はスクリプト側でエラー)"
+        required: false
+        type: string
+        default: "1.0"
+
+permissions:
+  contents: write # 成果物Releaseへのupload
+
+env:
+  IN_TAG: boat-bulk-in
+  OUT_TAG: boat-bulk-out
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      chunk_count: ${{ steps.plan.outputs.chunk_count }}
+    steps:
+      - name: Download keys CSV (in Release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p work
+          gh release download "$IN_TAG" --repo "${{ github.repository }}" \
+            --pattern "boat_bulk_keys.csv" --dir work
+          wc -l work/boat_bulk_keys.csv
+
+      - name: Build chunk matrix
+        id: plan
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import csv, json
+          def chunk_of(date_iso):
+              y, m, d = date_iso.split("-")
+              return f"{y}-{m}-{'H1' if int(d) <= 15 else 'H2'}"
+          start, end = "${{ inputs.start_ym }}", "${{ inputs.end_ym }}"
+          chunks = {}
+          with open("work/boat_bulk_keys.csv", newline="") as f:
+              for r in csv.DictReader(f):
+                  ym = r["date"][:7]
+                  if r["status"] == "remaining" and start <= ym <= end:
+                      chunks[chunk_of(r["date"])] = chunks.get(chunk_of(r["date"]), 0) + 1
+          names = sorted(chunks)
+          assert len(names) <= 256, f"too many chunks: {len(names)}"
+          print("matrix=" + json.dumps({"include": [{"chunk": c} for c in names]}))
+          print(f"chunk_count={len(names)}")
+          print("chunks:", {c: chunks[c] for c in names}, file=__import__("sys").stderr)
+          PY
+
+  fetch:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install deps
+        run: pip install -q lhafile || echo "lhafile unavailable, header verify fallback"
+
+      - name: Download keys + restore prior chunk outputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p work/prev work/out
+          gh release download "$IN_TAG" --repo "${{ github.repository }}" \
+            --pattern "boat_bulk_keys.csv" --dir work
+          if gh release view "$OUT_TAG" --repo "${{ github.repository }}" > /dev/null 2>&1; then
+            gh release download "$OUT_TAG" --repo "${{ github.repository }}" \
+              --pattern "state_${{ matrix.chunk }}.json" --dir work/prev --clobber \
+              || echo "no prior state"
+            if gh release download "$OUT_TAG" --repo "${{ github.repository }}" \
+              --pattern "bulk_${{ matrix.chunk }}.tar.gz" --dir work/prev --clobber; then
+              tar -xzf "work/prev/bulk_${{ matrix.chunk }}.tar.gz" -C work/out
+            else
+              echo "no prior tar"
+            fi
+          fi
+          ls -la work work/prev work/out || true
+
+      - name: Ensure out Release exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$OUT_TAG" --repo "${{ github.repository }}" > /dev/null 2>&1 || \
+            gh release create "$OUT_TAG" --repo "${{ github.repository }}" \
+              --title "boat bulk download outputs" \
+              --notes "bulk_<chunk>.tar.gz + state_<chunk>.json" || true
+
+      - name: Run chunk download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          STATE_IN=""
+          if [ -f "work/prev/state_${{ matrix.chunk }}.json" ]; then
+            STATE_IN="--state-in work/prev/state_${{ matrix.chunk }}.json"
+          fi
+          python3 boat-bulk-download/download_chunk.py \
+            --keys-csv work/boat_bulk_keys.csv \
+            --chunk "${{ matrix.chunk }}" \
+            --interval "${{ inputs.interval }}" \
+            --work-dir work $STATE_IN
+          echo "script_exit=$?"
+          # チャンクの停止 (403等) はジョブ失敗にせず状態資産で回収する
+          exit 0
+
+      - name: Upload chunk outputs
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for f in "work/out/state_${{ matrix.chunk }}.json" "work/out/bulk_${{ matrix.chunk }}.tar.gz"; do
+            if [ -f "$f" ]; then
+              gh release upload "$OUT_TAG" --repo "${{ github.repository }}" --clobber "$f"
+            fi
+          done
+          ls -la work/out || true
