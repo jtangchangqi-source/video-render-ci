@@ -165,9 +165,12 @@ def load_targets_csv(path, start, end):
 
 def load_state(state_path):
     if state_path.exists():
-        return json.loads(state_path.read_text(encoding="utf-8"))
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        state.setdefault("errors", {})
+        return state
     return {"version": 1, "created_at": now_iso(), "updated_at": None,
-            "done": {}, "empty": {}, "blocked": None, "runs": []}
+            "done": {}, "empty": {}, "errors": {}, "blocked": None,
+            "runs": []}
 
 
 def save_state(state_path, state):
@@ -264,32 +267,63 @@ def run_fetch(args, targets, state, state_path, data_dir, log_dir):
     chunks = {}
     for t in todo:
         chunks.setdefault(t["date"], []).append(t)
+    processed_since_save = 0
     try:
         for hd in sorted(chunks):
             for t in chunks[hd]:
-                rec, bad = fetch_one(http, hd, t["jcd"], t["rno"],
-                                     selected_pages)
+                try:
+                    rec, bad = fetch_one(http, hd, t["jcd"], t["rno"],
+                                         selected_pages)
+                except FetchStopped:
+                    raise
+                except Exception as e:
+                    # レース単位の失敗 (パース不能等) は記録して継続する。
+                    # 1レースの異常でチャンク全体を落とさない。
+                    state["errors"][t["race_key"]] = {
+                        "at": now_iso(),
+                        "error": f"{type(e).__name__}: {str(e)[:300]}"}
+                    run_rec.setdefault("errors", 0)
+                    run_rec["errors"] += 1
+                    log_event(log_dir, hd, {
+                        "event": "backfill_error", "race_key": t["race_key"],
+                        "error": state["errors"][t["race_key"]]["error"]})
+                    processed_since_save += 1
+                    if processed_since_save >= 25:
+                        save_state(state_path, state)
+                        processed_since_save = 0
+                    continue
                 if not rec["counts"] or all(
                         v == 0 for v in rec["counts"].values()):
                     # オッズ表が無い (中止・不成立等) -> レース単位で記録し継続
                     state["empty"][t["race_key"]] = {
                         "at": now_iso(), "reason": "no_odds_parsed"}
+                    state["errors"].pop(t["race_key"], None)
                     run_rec["empty"] += 1
                     log_event(log_dir, hd, {
                         "event": "backfill_empty", "race_key": t["race_key"],
                         "counts": rec["counts"]})
+                    processed_since_save += 1
+                    if processed_since_save >= 25:
+                        save_state(state_path, state)
+                        processed_since_save = 0
                     continue
                 append_monthly(data_dir, rec, suffix=args.out_suffix)
                 state["done"][t["race_key"]] = {
                     "fetched_at": rec["fetched_at"], "counts": rec["counts"],
                     "count_check_ok": rec["count_check_ok"]}
+                state["errors"].pop(t["race_key"], None)
                 run_rec["fetched"] += 1
                 log_event(log_dir, hd, {
                     "event": "backfilled", "race_key": t["race_key"],
                     "counts": rec["counts"],
                     "count_check_ok": rec["count_check_ok"],
                     "count_mismatch": bad or None})
+                processed_since_save += 1
+                if processed_since_save >= 25:
+                    save_state(state_path, state)
+                    processed_since_save = 0
             save_state(state_path, state)  # チャンク (1日) ごとに保存
+            processed_since_save = 0
     except FetchStopped as e:
         state["blocked"] = {"at": now_iso(), "chunk_date": hd,
                             "reason": str(e)}
