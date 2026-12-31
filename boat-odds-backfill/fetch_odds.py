@@ -97,9 +97,12 @@ class FetchStopped(Exception):
 
 
 class Http:
-    def __init__(self, interval=3.0):
-        if interval < 2.0:
-            raise ValueError("interval must be >= 2.0 seconds (policy)")
+    def __init__(self, interval=3.0, min_interval=2.0):
+        # min_interval は呼び出し側のポリシー下限。前方蓄積は既定の2秒。
+        # 過去バックフィルはオーナー承認済みの1秒 (backfill_odds が明示する)。
+        if interval < min_interval:
+            raise ValueError(
+                f"interval must be >= {min_interval} seconds (policy)")
         self.interval = interval
         self.last = 0.0
         self.session = requests.Session()
