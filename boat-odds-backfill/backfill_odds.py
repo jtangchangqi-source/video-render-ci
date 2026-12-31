@@ -258,12 +258,13 @@ def run_fetch(args, targets, state, state_path, data_dir, log_dir):
                "empty": 0, "stopped": None}
     state["runs"].append(run_rec)
     state["runs"] = state["runs"][-50:]
+    save_state(state_path, state)  # 開始直後に保存 (早期異常でも証跡を残す)
     if not todo:
         run_rec["finished_at"] = now_iso()
         save_state(state_path, state)
         print("nothing to do: all targets already captured")
         return 0
-    http = Http(interval=args.interval)
+    http = Http(interval=args.interval, min_interval=1.0)
     chunks = {}
     for t in todo:
         chunks.setdefault(t["date"], []).append(t)
