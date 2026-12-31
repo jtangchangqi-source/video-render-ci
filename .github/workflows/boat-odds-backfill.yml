@@ -1,31 +1,31 @@
 # ボートレース過去オッズ バックフィルCI
 # 入力: このrepoのRelease "boat-odds-backfill-in" に置かれた対象リストCSV
 #       （canonical から切り出した race_key,date,jcd,rno。平文でよい公開データ）
-# 出力: 月別JSONL (odds_YYYYMM.jsonl) と月別状態ファイル (state_YYYYMM.json) を
-#       Release "boat-odds-backfill-out" へ upload（--clobber で上書き更新）
+# 出力: チャンク別JSONL (odds_YYYYMM_<chunk>.jsonl) とチャンク別状態ファイル
+#       (state_<chunk>.json) を Release "boat-odds-backfill-out" へ upload
 # 配置先: video-render-ci の .github/workflows/boat-odds-backfill.yml
 #   スクリプトは同repoの boat-odds-backfill/ フォルダに平文で直接配置する
 #   （取得対象が公開データのみで秘密情報を含まないため、暗号化束は使わない）
 #
-# 実行単位: 月単位チャンク（1ジョブ=1か月）。標準ランナーのジョブ上限は
-#   6時間。1レース=2リクエスト、間隔1.0秒 + 実レイテンシで月約4,600レース
-#   が概ね3〜5時間に収まる想定。実行中は15分ごとに状態とデータを
-#   チェックポイント upload するため、タイムアウトや停止でも進捗は回収できる。
-#   状態ファイルは月別 (state_YYYYMM.json) に分離し、月チャンク同士を
-#   並行実行しても state が競合しないようにしてある（データ資産名も月別）。
+# 実行単位: 月を4分割したチャンク（1ジョブ=1チャンク、約1,150レース）。
+#   同時実行は dispatch 側で約20ジョブに制御する。実行中は15分ごとに
+#   状態とデータをチェックポイント upload するため、タイムアウトや
+#   停止でも進捗は回収でき、再 dispatch で続きから再開できる。
+#   状態・出力はチャンク別名前に分離し、並行実行で競合しない。
 #
 # 安全ルール:
-#   逐次アクセス・間隔1秒以上のみ。403/429 を受けたらスクリプトが
-#   そのチャンクで即停止（終了コード3）し、状態ファイルに blocked を記録する。
-#   停止しても upload ステップは always() で実行し、取得済み分と状態を回収する。
+#   逐次アクセス・間隔1秒のみ。403/429 を受けたらスクリプトがその
+#   チャンクで即停止（終了コード3）し、状態ファイルに blocked を記録する。
+#   他チャンクは継続し、止まったチャンクだけ後で再実行する。
+#   停止しても upload ステップは always() で実行し、取得済み分を回収する。
 #   ヘッダ偽装・並行連打・ブロック突破は行わない。投票機能には触れない。
 name: boat-odds-backfill
 
 on:
   workflow_dispatch:
     inputs:
-      month:
-        description: "対象月 (YYYYMM)。この月のチャンクだけを実行する"
+      chunk_label:
+        description: "チャンクラベル (例: 202501p1)"
         required: true
         type: string
       targets_asset:
@@ -37,11 +37,6 @@ on:
         required: false
         type: string
         default: "1.0"
-      max_races:
-        description: "1回の実行で取得するレース数の上限 (空=無制限)"
-        required: false
-        type: string
-        default: ""
 
 permissions:
   contents: write # 成果物Releaseへのupload
@@ -55,12 +50,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:
-      - name: Runner info
-        run: |
-          echo "nproc: $(nproc)"
-          free -m | head -2
-          df -h . | tail -1
-
       - uses: actions/checkout@v4
 
       - name: Setup Python
@@ -80,19 +69,21 @@ jobs:
             --pattern "${{ inputs.targets_asset }}" --dir work
           wc -l "work/${{ inputs.targets_asset }}"
 
-      - name: Restore previous month state (out Release, if any)
+      - name: Restore previous chunk state (out Release, if any)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p work/data
           if gh release view "$OUT_TAG" --repo "${{ github.repository }}" > /dev/null 2>&1; then
             gh release download "$OUT_TAG" --repo "${{ github.repository }}" \
-              --pattern "state_${{ inputs.month }}.json" --dir work --clobber \
-              || echo "no prior state for this month"
-            # 既存の当月JSONLも取得済み判定 (scan_existing) のために復元する
+              --pattern "state_${{ inputs.chunk_label }}.json" --dir work --clobber \
+              || echo "no prior state for this chunk"
             gh release download "$OUT_TAG" --repo "${{ github.repository }}" \
-              --pattern "odds_${{ inputs.month }}.jsonl" --dir work/data --clobber \
-              || echo "no prior jsonl for this month"
+              --pattern "odds_*_${{ inputs.chunk_label }}.jsonl" --dir work/data --clobber \
+              || echo "no prior jsonl for this chunk"
+            if [ -f "work/state_${{ inputs.chunk_label }}.json" ]; then
+              mv "work/state_${{ inputs.chunk_label }}.json" work/state.json
+            fi
           fi
           ls -la work work/data || true
 
@@ -102,20 +93,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set +e
-          MAXARG=""
-          if [ -n "${{ inputs.max_races }}" ]; then
-            MAXARG="--max-races ${{ inputs.max_races }}"
-          fi
-          # out Release を先に用意する（チェックポイント upload のため）
           gh release view "$OUT_TAG" --repo "${{ github.repository }}" > /dev/null 2>&1 || \
             gh release create "$OUT_TAG" --repo "${{ github.repository }}" \
               --title "boat odds backfill outputs" \
-              --notes "odds_YYYYMM.jsonl (snapshot_type=deadline) + state_YYYYMM.json"
+              --notes "odds_YYYYMM_<chunk>.jsonl (snapshot_type=deadline) + state_<chunk>.json"
           upload_ckpt() {
             if [ -f work/state.json ]; then
-              cp work/state.json "work/state_${{ inputs.month }}.json"
+              cp work/state.json "work/state_${{ inputs.chunk_label }}.json"
               gh release upload "$OUT_TAG" --repo "${{ github.repository }}" \
-                --clobber "work/state_${{ inputs.month }}.json" \
+                --clobber "work/state_${{ inputs.chunk_label }}.json" \
                 work/data/odds_*.jsonl 2>/dev/null || true
             fi
           }
@@ -123,7 +109,8 @@ jobs:
             --targets-csv "work/${{ inputs.targets_asset }}" \
             --interval "${{ inputs.interval }}" \
             --data-dir work/data --state work/state.json \
-            --log-dir work/logs $MAXARG &
+            --log-dir work/logs \
+            --out-suffix "_${{ inputs.chunk_label }}" &
           BGPID=$!
           while kill -0 "$BGPID" 2>/dev/null; do
             sleep 900
@@ -140,11 +127,11 @@ jobs:
           gh release view "$OUT_TAG" --repo "${{ github.repository }}" > /dev/null 2>&1 || \
             gh release create "$OUT_TAG" --repo "${{ github.repository }}" \
               --title "boat odds backfill outputs" \
-              --notes "odds_YYYYMM.jsonl (snapshot_type=deadline) + state_YYYYMM.json"
+              --notes "odds_YYYYMM_<chunk>.jsonl (snapshot_type=deadline) + state_<chunk>.json"
           if [ -f work/state.json ]; then
-            cp work/state.json "work/state_${{ inputs.month }}.json"
+            cp work/state.json "work/state_${{ inputs.chunk_label }}.json"
             gh release upload "$OUT_TAG" --repo "${{ github.repository }}" \
-              --clobber "work/state_${{ inputs.month }}.json"
+              --clobber "work/state_${{ inputs.chunk_label }}.json"
           fi
           for f in work/data/odds_*.jsonl; do
             [ -f "$f" ] && gh release upload "$OUT_TAG" \
@@ -155,7 +142,7 @@ jobs:
       - name: Summary
         if: always()
         run: |
-          echo "backfill exit_code: ${{ steps.backfill.outputs.exit_code }} (3 = blocked by 403/429, see state_${{ inputs.month }}.json)"
+          echo "chunk: ${{ inputs.chunk_label }} exit_code: ${{ steps.backfill.outputs.exit_code }} (3 = blocked by 403/429)"
           python3 - <<'PY'
           import json, pathlib
           p = pathlib.Path("work/state.json")
