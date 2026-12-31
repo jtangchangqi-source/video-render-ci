@@ -234,9 +234,9 @@ def fetch_one(http, hd, jcd, rno, selected_pages):
     return record, bad
 
 
-def append_monthly(data_dir, record):
+def append_monthly(data_dir, record, suffix=""):
     data_dir.mkdir(parents=True, exist_ok=True)
-    p = data_dir / f"odds_{record['date'][:6]}.jsonl"
+    p = data_dir / f"odds_{record['date'][:6]}{suffix}.jsonl"
     with p.open("a", encoding="utf-8") as f:
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
@@ -279,7 +279,7 @@ def run_fetch(args, targets, state, state_path, data_dir, log_dir):
                         "event": "backfill_empty", "race_key": t["race_key"],
                         "counts": rec["counts"]})
                     continue
-                append_monthly(data_dir, rec)
+                append_monthly(data_dir, rec, suffix=args.out_suffix)
                 state["done"][t["race_key"]] = {
                     "fetched_at": rec["fetched_at"], "counts": rec["counts"],
                     "count_check_ok": rec["count_check_ok"]}
@@ -361,6 +361,9 @@ def main():
                     help="リクエスト間隔秒 (下限1.0、既定3.0)")
     ap.add_argument("--max-races", type=int, default=None,
                     help="1回の実行で取得するレース数の上限")
+    ap.add_argument("--out-suffix", default="",
+                    help="出力ファイル名の接尾辞 (例: _202501p1)。 "
+                         "月を細分したチャンク並行実行時の資産名競合回避用")
     ap.add_argument("--dry-run", action="store_true",
                     help="ネットワーク取得なし。列挙と状態処理のみ")
     args = ap.parse_args()
