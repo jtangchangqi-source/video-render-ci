@@ -1,0 +1,101 @@
+# ボートレース版Qちゃん 2年再学習・再評価CI（汎用描画CIと同じ暗号化束の契約）
+# 入力: このrepoのReleaseに置かれた暗号化済み束 (.tar.gz.enc)
+#   束のルートに run.sh があり、学習→評価を実行して成果物を outpkg/ に置く。
+# 出力: 暗号化済み成果物 (.tar.gz.enc) を Release "boat-retrain-out" へ
+# 復号キーは Actions Secrets の BUNDLE_PASSPHRASE のみ。平文はrepoに置かない。
+# 起動は workflow_dispatch のみ。標準ランナー (ubuntu-latest) のみ使用する。
+name: boat-retrain
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_tag:
+        description: "入力束（暗号化済み）のReleaseタグ"
+        required: true
+        type: string
+        default: "boat-retrain-2y"
+      bundle_asset:
+        description: "入力束の資産名 (.tar.gz.enc)"
+        required: true
+        type: string
+        default: "boat-retrain-2y.tar.gz.enc"
+
+permissions:
+  contents: write # 成果物Releaseへのupload
+
+jobs:
+  retrain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Runner info
+        run: |
+          echo "nproc: $(nproc)"
+          grep -m1 "model name" /proc/cpuinfo || true
+          free -m | head -2
+          df -h . | tail -1
+
+      - name: Check secret is configured
+        env:
+          BUNDLE_PASSPHRASE: ${{ secrets.BUNDLE_PASSPHRASE }}
+        run: |
+          if [ -z "$BUNDLE_PASSPHRASE" ]; then
+            echo "::error::Actions Secret BUNDLE_PASSPHRASE is not set"
+            exit 1
+          fi
+          echo "secret present (value not shown)"
+
+      - name: Download + decrypt bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE_PASSPHRASE: ${{ secrets.BUNDLE_PASSPHRASE }}
+        run: |
+          mkdir -p work && cd work
+          gh release download "${{ inputs.bundle_tag }}" \
+            --repo "${{ github.repository }}" \
+            --pattern "${{ inputs.bundle_asset }}" --dir .
+          enc="${{ inputs.bundle_asset }}"
+          plain="${enc%.enc}"
+          openssl enc -d -aes-256-cbc -pbkdf2 \
+            -pass env:BUNDLE_PASSPHRASE -in "$enc" -out "$plain"
+          rm -f "$enc"
+          tar -xzf "$plain"
+          rm -f "$plain"
+          test -f run.sh || { echo "::error::run.sh not found in bundle root"; exit 1; }
+          du -sh .
+
+      - name: Run retrain + evaluate
+        working-directory: work
+        run: |
+          bash run.sh
+
+      - name: Collect + encrypt outputs
+        if: always()
+        env:
+          BUNDLE_PASSPHRASE: ${{ secrets.BUNDLE_PASSPHRASE }}
+        run: |
+          mkdir -p outpkg
+          cp -r work/outpkg/. outpkg/ 2>/dev/null || true
+          cat > outpkg/job_meta.json <<EOF
+          {"run_id": "${{ github.run_id }}", "bundle_tag": "${{ inputs.bundle_tag }}", "bundle_asset": "${{ inputs.bundle_asset }}"}
+          EOF
+          tar -czf "boat-retrain-out-${{ github.run_id }}.tar.gz" -C outpkg .
+          openssl enc -aes-256-cbc -salt -pbkdf2 \
+            -pass env:BUNDLE_PASSPHRASE \
+            -in "boat-retrain-out-${{ github.run_id }}.tar.gz" \
+            -out "boat-retrain-out-${{ github.run_id }}.tar.gz.enc"
+          rm -f "boat-retrain-out-${{ github.run_id }}.tar.gz"
+          ls -lh "boat-retrain-out-${{ github.run_id }}.tar.gz.enc"
+
+      - name: Upload encrypted outputs to Release
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="boat-retrain-out"
+          gh release view "$tag" --repo "${{ github.repository }}" > /dev/null 2>&1 || \
+            gh release create "$tag" --repo "${{ github.repository }}" \
+              --title "boat-retrain outputs" \
+              --notes "Encrypted retrain outputs (openssl aes-256-cbc, pbkdf2)."
+          gh release upload "$tag" --repo "${{ github.repository }}" \
+            "boat-retrain-out-${{ github.run_id }}.tar.gz.enc" --clobber
